@@ -1,0 +1,144 @@
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include <doctest/doctest.h>
+
+#include "cli.hpp"
+#include "crypto.hpp"
+#include "models.hpp"
+#include "util.hpp"
+
+using hyperpix::Asset;
+using hyperpix::AssetKind;
+using hyperpix::decode_asset;
+using hyperpix::encode_asset;
+using hyperpix::file_extension;
+using hyperpix::hash_password;
+using hyperpix::html_escape;
+using hyperpix::k_asset_favorite;
+using hyperpix::mime_type_for;
+using hyperpix::parse_cookies;
+using hyperpix::parse_form;
+using hyperpix::random_uuid;
+using hyperpix::sha256_hex;
+using hyperpix::verify_password;
+
+namespace {
+
+hyperpix::Result<hyperpix::CliOptions> run_cli(std::vector<std::string> args) {
+  std::vector<char*> argv;
+  argv.reserve(args.size());
+  for (auto& arg : args) {
+    argv.push_back(arg.data());
+  }
+  return hyperpix::parse_cli(static_cast<int>(argv.size()), argv.data());
+}
+
+} // namespace
+
+TEST_CASE("cli: serve accepts repeated --listen and --db") {
+  const auto cli = run_cli({"hyperpix", "serve", "--listen", "0.0.0.0:80", "--listen", "127.0.0.1:8080", "--db",
+                            "/var/lib/hyperpix"});
+  REQUIRE(cli.has_value());
+  CHECK(cli->command == hyperpix::Command::Serve);
+  REQUIRE(cli->listens.size() == 2);
+  CHECK(cli->listens[0] == "0.0.0.0:80");
+  CHECK(cli->listens[1] == "127.0.0.1:8080");
+  CHECK(cli->db_path == "/var/lib/hyperpix");
+}
+
+TEST_CASE("cli: user create/delete/list and validation") {
+  const auto create = run_cli({"hyperpix", "user", "create", "--email", "a@b.c", "--folder", "/pics"});
+  REQUIRE(create.has_value());
+  CHECK(create->command == hyperpix::Command::UserCreate);
+  CHECK(create->email == "a@b.c");
+  CHECK(create->folder == "/pics");
+  CHECK(run_cli({"hyperpix", "user", "create", "--email", "a@b.c", "--folder", "/pics", "--admin"})->admin);
+
+  CHECK_FALSE(run_cli({"hyperpix", "user", "create"}).has_value());         // email+folder required
+  CHECK_FALSE(run_cli({"hyperpix", "user", "delete"}).has_value());         // email required
+  CHECK_FALSE(run_cli({"hyperpix", "bogus"}).has_value());                  // unknown command
+  CHECK(run_cli({"hyperpix", "user", "list"})->command == hyperpix::Command::UserList);
+  const auto modify = run_cli({"hyperpix", "user", "modify", "--email", "a@b.c", "--folder", "/new"});
+  REQUIRE(modify.has_value());
+  CHECK(modify->command == hyperpix::Command::UserModify);
+  CHECK(modify->folder == "/new");
+  CHECK_FALSE(run_cli({"hyperpix", "user", "modify", "--email", "a@b.c"}).has_value()); // needs --folder
+  CHECK_FALSE(run_cli({"hyperpix", "user", "create", "--email", "a@b.c"}).has_value()); // needs --folder
+  CHECK_FALSE(run_cli({"hyperpix", "user", "modify", "--folder", "/new"}).has_value()); // needs --email
+  const auto reset = run_cli({"hyperpix", "user", "reset", "--email", "a@b.c"});
+  REQUIRE(reset.has_value());
+  CHECK(reset->command == hyperpix::Command::UserReset);
+  CHECK_FALSE(run_cli({"hyperpix", "user", "reset"}).has_value());
+  CHECK(run_cli({"hyperpix", "--help"})->command == hyperpix::Command::Help);
+}
+
+TEST_CASE("password hashing round-trips") {
+  const std::string encoded = hash_password("correct horse battery staple");
+  CHECK(verify_password("correct horse battery staple", encoded));
+  CHECK_FALSE(verify_password("wrong password", encoded));
+  CHECK_FALSE(verify_password("", encoded));
+}
+
+TEST_CASE("malformed password hashes are rejected without throwing") {
+  CHECK_FALSE(verify_password("x", ""));
+  CHECK_FALSE(verify_password("x", "pbkdf2$abc$00$00"));
+  CHECK_FALSE(verify_password("x", "pbkdf2$0$00$00"));
+  CHECK_FALSE(verify_password("x", "pbkdf2$120000$abc$def"));
+  CHECK_FALSE(verify_password("x", "scrypt$120000$00$00"));
+  CHECK_FALSE(verify_password("x", "pbkdf2$120000$0$0"));
+}
+
+TEST_CASE("checksums and identifiers are stable") {
+  CHECK(sha256_hex("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+  const std::string id = random_uuid();
+  CHECK(id.size() == 36);
+  CHECK(id[8] == '-');
+  CHECK(id[13] == '-');
+}
+
+TEST_CASE("asset records survive an encode/decode round-trip") {
+  Asset asset;
+  asset.id = random_uuid();
+  asset.owner_id = random_uuid();
+  asset.original_name = "test.jpg";
+  asset.original_path = "/tmp/test.jpg";
+  asset.mime_type = "image/jpeg";
+  asset.checksum = sha256_hex("payload");
+  asset.file_size = 1234;
+  asset.width = 640;
+  asset.height = 480;
+  asset.taken_at = 1'700'000'000'000;
+  asset.uploaded_at = 1'700'000'100'000;
+  asset.updated_at = asset.uploaded_at;
+  asset.set_flag(k_asset_favorite, true);
+  asset.kind = AssetKind::Image;
+  asset.exif.make = "Sony";
+  asset.exif.model = "ILCE-7M4";
+  asset.exif.iso = 400;
+  asset.tags = {"travel", "family"};
+
+  const std::string encoded = encode_asset(asset);
+  const auto decoded = decode_asset(encoded);
+  REQUIRE(decoded.has_value());
+  CHECK(decoded->id == asset.id);
+  CHECK(decoded->owner_id == asset.owner_id);
+  CHECK(decoded->checksum == asset.checksum);
+  CHECK(decoded->file_size == asset.file_size);
+  CHECK(decoded->favorite());
+  CHECK(decoded->exif.model == "ILCE-7M4");
+  CHECK(decoded->tags.size() == 2);
+}
+
+TEST_CASE("form, cookie and escaping helpers") {
+  const auto form = parse_form("a=1&b=hello%20world&c=x%26y");
+  CHECK(form.at("a") == "1");
+  CHECK(form.at("b") == "hello world");
+  CHECK(form.at("c") == "x&y");
+
+  const auto cookies = parse_cookies("alpha=1; beta=two");
+  CHECK(cookies.at("alpha") == "1");
+  CHECK(cookies.at("beta") == "two");
+
+  CHECK(html_escape("<b>\"x\"</b>") == "&lt;b&gt;&quot;x&quot;&lt;/b&gt;");
+  CHECK(mime_type_for("photo.JPG") == "image/jpeg");
+  CHECK(file_extension("archive.tar.gz") == "gz");
+}

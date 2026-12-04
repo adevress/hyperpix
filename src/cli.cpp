@@ -1,0 +1,123 @@
+#include "cli.hpp"
+
+#include <cxxopts.hpp>
+
+#include <fmt/format.h>
+
+namespace hyperpix {
+
+std::string cli_usage() {
+  return
+      "usage: hyperpix [--db PATH] <command> [options]\n"
+      "\n"
+      "commands:\n"
+      "  serve                     run the HTTP server\n"
+      "      --listen HOST:PORT    listen address (repeatable, e.g. 0.0.0.0:80)\n"
+      "  user create               create an account\n"
+      "      --email EMAIL         account email; also the user name (required)\n"
+      "      --folder DIR          collection folder on the server (required)\n"
+      "      --admin               grant administrator rights\n"
+      "  user modify               change the collection folder\n"
+      "      --email EMAIL         account email (required)\n"
+      "      --folder DIR          new collection folder, indexed in place (required)\n"
+      "  user delete --email EMAIL delete an account and its library\n"
+      "  user reset --email EMAIL  clear the password so it is chosen on next login\n"
+      "  user list                 list accounts\n";
+}
+
+Result<CliOptions> parse_cli(int argc, char** argv) {
+  cxxopts::Options options("hyperpix", "Hyperpix self-hosted photo library");
+  options.add_options()
+      ("command", "subcommand", cxxopts::value<std::string>())
+      ("action", "subcommand action", cxxopts::value<std::string>())
+      ("listen", "listen address HOST:PORT (repeatable)", cxxopts::value<std::vector<std::string>>())
+      ("db", "path to the database directory", cxxopts::value<std::string>())
+      ("email", "account email (used as the user name)", cxxopts::value<std::string>())
+      ("folder", "collection folder on the server", cxxopts::value<std::string>())
+      ("admin", "grant administrator rights", cxxopts::value<bool>()->default_value("false"))
+      ("h,help", "show this help");
+  options.parse_positional({"command", "action"});
+  options.positional_help("<command> [action]");
+
+  cxxopts::ParseResult result;
+  try {
+    result = options.parse(argc, argv);
+  } catch (const std::exception& error) {
+    return tl::unexpected(fmt::format("{}\n{}", error.what(), cli_usage()));
+  }
+
+  CliOptions cli;
+  if (result.count("listen") != 0) {
+    cli.listens = result["listen"].as<std::vector<std::string>>();
+  }
+  if (result.count("db") != 0) {
+    cli.db_path = result["db"].as<std::string>();
+  }
+  if (result.count("email") != 0) {
+    cli.email = result["email"].as<std::string>();
+  }
+  if (result.count("folder") != 0) {
+    cli.folder = result["folder"].as<std::string>();
+  }
+  cli.admin = result.count("admin") != 0 && result["admin"].as<bool>();
+
+  if (result.count("help") != 0) {
+    cli.command = Command::Help;
+    return cli;
+  }
+  const std::string command = result.count("command") != 0 ? result["command"].as<std::string>() : "";
+  const std::string action = result.count("action") != 0 ? result["action"].as<std::string>() : "";
+
+  if (command.empty() || command == "help") {
+    cli.command = Command::Help;
+    return cli;
+  }
+  if (command == "serve") {
+    cli.command = Command::Serve;
+    return cli;
+  }
+  if (command != "user") {
+    return tl::unexpected(fmt::format("unknown command '{}'\n{}", command, cli_usage()));
+  }
+  if (action == "create") {
+    cli.command = Command::UserCreate;
+    if (cli.email.empty()) {
+      return tl::unexpected("user create requires --email");
+    }
+    if (cli.folder.empty()) {
+      return tl::unexpected("user create requires --folder");
+    }
+    return cli;
+  }
+  if (action == "modify") {
+    cli.command = Command::UserModify;
+    if (cli.email.empty()) {
+      return tl::unexpected("user modify requires --email");
+    }
+    if (cli.folder.empty()) {
+      return tl::unexpected("user modify requires --folder");
+    }
+    return cli;
+  }
+  if (action == "delete") {
+    cli.command = Command::UserDelete;
+    if (cli.email.empty()) {
+      return tl::unexpected("user delete requires --email");
+    }
+    return cli;
+  }
+  if (action == "reset") {
+    cli.command = Command::UserReset;
+    if (cli.email.empty()) {
+      return tl::unexpected("user reset requires --email");
+    }
+    return cli;
+  }
+  if (action == "list" || action.empty()) {
+    cli.command = Command::UserList;
+    return cli;
+  }
+  return tl::unexpected(fmt::format("unknown user action '{}'\n{}", action, cli_usage()));
+}
+
+} // namespace hyperpix

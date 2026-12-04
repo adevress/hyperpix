@@ -1,0 +1,265 @@
+#include <csignal>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <optional>
+#include <thread>
+#include <vector>
+
+#include <fmt/format.h>
+
+#include <dojio/dojio.hpp>
+#include <kiwaii/http/server.hpp>
+#include <kiwaii/http/url.hpp>
+
+#include "app.hpp"
+#include "cli.hpp"
+#include "config.hpp"
+#include "db.hpp"
+#include "library.hpp"
+#include "runtime.hpp"
+
+namespace {
+
+std::atomic<bool> g_stop{false};
+
+void on_signal(int) { g_stop.store(true); }
+
+/// Parses a `HOST:PORT` (or `:PORT` / `PORT`) listen value.
+hyperpix::Result<dojio::Ipv4Endpoint> parse_listen(std::string_view value) {
+  std::string host = "0.0.0.0";
+  std::string port_text{value};
+  const auto colon = value.rfind(':');
+  if (colon != std::string_view::npos) {
+    host = std::string{value.substr(0, colon)};
+    if (host.empty()) {
+      host = "0.0.0.0";
+    }
+    port_text = std::string{value.substr(colon + 1)};
+  }
+  char* end = nullptr;
+  const unsigned long port = std::strtoul(port_text.c_str(), &end, 10); // C API boundary
+  if (end == port_text.c_str() || *end != '\0' || port == 0 || port > 65535) {
+    return tl::unexpected(fmt::format("invalid listen address '{}'", value));
+  }
+  auto endpoint = dojio::Ipv4Endpoint::parse(host, static_cast<std::uint16_t>(port));
+  if (!endpoint.has_value()) {
+    return tl::unexpected(fmt::format("invalid listen address '{}'", value));
+  }
+  return *endpoint;
+}
+
+/// Runs one engine + server per listen endpoint (each engine has its own
+/// worker pool but shares the RocksDB store), until a signal stops them.
+int run_server(const hyperpix::Config& config, hyperpix::Database& db,
+               const std::vector<dojio::Ipv4Endpoint>& endpoints) {
+  std::atomic<bool> failed{false};
+  std::vector<std::thread> threads;
+  threads.reserve(endpoints.size());
+  for (const auto& endpoint : endpoints) {
+    threads.emplace_back([&config, &db, &failed, endpoint]() {
+      auto engine = dojio::RingEngine::create(dojio::RingEngineOptions{.entries = 4096});
+      if (!engine.has_value()) {
+        fmt::print(stderr, "hyperpix: io_uring unavailable: {}\n", engine.error().message);
+        failed.store(true);
+        return;
+      }
+      hyperpix::Runtime runtime{**engine, config.worker_threads};
+      if (!runtime.start()) {
+        failed.store(true);
+        return;
+      }
+      hyperpix::App app{config, db, runtime};
+
+      kiwaii::http::ServerOptions options;
+      options.server_name = "hyperpix/0.1";
+      options.max_body_size = config.max_upload_bytes + 1024 * 1024;
+      options.max_header_size = 64 * 1024;
+      options.max_connections = 1024;
+      options.compression = true;
+      options.compression_min_size = 2048;
+      options.keep_alive_timeout = std::chrono::milliseconds{75000};
+
+      kiwaii::http::HttpServer server{
+          **engine, endpoint,
+          [&app](const kiwaii::http::Request& request, kiwaii::http::RequestResponder respond) {
+            app.handle(request, std::move(respond));
+          },
+          options};
+      if (!server.start()) {
+        fmt::print(stderr, "hyperpix: failed to listen on {}:{}\n", kiwaii::http::ipv4_to_string(endpoint.address),
+                   endpoint.port);
+        failed.store(true);
+        return;
+      }
+      runtime.arm();
+
+      std::function<void()> watch = [&]() {
+        if (g_stop.load()) {
+          server.stop();
+          return;
+        }
+        (**engine).submit(dojio::Timer{std::chrono::milliseconds{200}},
+                          [&](dojio::RingEngine&, dojio::Result<dojio::TimeoutResult>) { watch(); });
+      };
+      watch();
+      fmt::print(stderr, "hyperpix listening on http://{}:{}\n", kiwaii::http::ipv4_to_string(endpoint.address),
+                 server.port());
+      (**engine).process(dojio::RingEngine::ProcessMode::Forever);
+    });
+  }
+  for (auto& thread : threads) {
+    if (thread.joinable()) {
+      thread.join();
+    }
+  }
+  return failed.load() ? 1 : 0;
+}
+
+int run_user_command(const hyperpix::Config& config, hyperpix::Database& db, const hyperpix::CliOptions& cli) {
+  switch (cli.command) {
+  case hyperpix::Command::UserCreate: {
+    const auto user = hyperpix::create_user(config, db, cli.email, cli.folder, cli.admin);
+    if (!user.has_value()) {
+      fmt::print(stderr, "hyperpix: {}\n", user.error());
+      return 1;
+    }
+    const auto stats = db.stats(user->id);
+    fmt::print("created user {} with {} imported asset(s)\n", user->email, stats.assets);
+    fmt::print("the user will choose a password on first login at /auth/login\n");
+    return 0;
+  }
+  case hyperpix::Command::UserModify: {
+    const auto user = hyperpix::modify_user(config, db, cli.email, cli.folder);
+    if (!user.has_value()) {
+      fmt::print(stderr, "hyperpix: {}\n", user.error());
+      return 1;
+    }
+    const auto stats = db.stats(user->id);
+    fmt::print("updated user {} (collection: {}, {} asset(s))\n", user->email,
+               user->library_dir.empty() ? "managed" : user->library_dir, stats.assets);
+    return 0;
+  }
+  case hyperpix::Command::UserReset: {
+    const auto user = hyperpix::reset_user_password(db, cli.email);
+    if (!user.has_value()) {
+      fmt::print(stderr, "hyperpix: {}\n", user.error());
+      return 1;
+    }
+    fmt::print("password cleared for {}: choose a new one on the next login at /auth/login\n", user->email);
+    return 0;
+  }
+  case hyperpix::Command::UserDelete: {
+    const auto removed = hyperpix::delete_user(config, db, cli.email);
+    if (!removed.has_value()) {
+      fmt::print(stderr, "hyperpix: {}\n", removed.error());
+      return 1;
+    }
+    fmt::print("deleted user {} and {} asset(s)\n", cli.email, *removed);
+    return 0;
+  }
+  case hyperpix::Command::UserList: {
+    const auto users = db.users();
+    if (users.empty()) {
+      fmt::print("no users\n");
+      return 0;
+    }
+    for (const auto& user : users) {
+      const auto stats = db.stats(user.id);
+      fmt::print("{:<40} {:<6} {:>6} asset(s)  {}\n", user.email, user.is_admin() ? "admin" : "user",
+                 stats.assets, user.password_pending() ? "password pending" : "active");
+    }
+    return 0;
+  }
+  default:
+    return 0;
+  }
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+  const auto cli_result = hyperpix::parse_cli(argc, argv);
+  if (!cli_result.has_value()) {
+    fmt::print(stderr, "hyperpix: {}\n", cli_result.error());
+    return 2;
+  }
+  const hyperpix::CliOptions cli = *cli_result;
+  if (cli.command == hyperpix::Command::Help) {
+    fmt::print("{}", hyperpix::cli_usage());
+    return 0;
+  }
+
+  hyperpix::Config config = hyperpix::load_config();
+  if (!cli.db_path.empty()) {
+    config.db_path = cli.db_path;
+  }
+  if (cli.command != hyperpix::Command::Serve) {
+    std::error_code error;
+    std::filesystem::create_directories(config.originals_dir, error);
+    std::filesystem::create_directories(config.thumbs_dir, error);
+  }
+
+  hyperpix::Database db{config.db_path};
+  if (const auto opened = db.open(); !opened.has_value()) {
+    fmt::print(stderr, "hyperpix: {}\n", opened.error());
+    return 1;
+  }
+  const auto admin = db.ensure_admin(config);
+  if (!admin.has_value()) {
+    fmt::print(stderr, "hyperpix: could not create the administrator account\n");
+    return 1;
+  }
+  // Account names are email addresses; fix up any record created before this rule.
+  if (const std::uint64_t normalized = hyperpix::normalize_user_names(db); normalized > 0) {
+    fmt::print(stderr, "hyperpix: normalized {} user name(s) to their email address\n", normalized);
+  }
+
+  if (cli.command != hyperpix::Command::Serve) {
+    return run_user_command(config, db, cli);
+  }
+
+  hyperpix::print_config(config);
+  hyperpix::App seed_app{config, db};
+  seed_app.seed_demo();
+
+  // Pick up pictures added to a user's collection folder while the server was
+  // not running: the folder is the source of truth for that account.
+  for (const auto& user : db.users()) {
+    if (user.library_dir.empty()) {
+      continue;
+    }
+    const auto indexed = hyperpix::sync_library(config, db, user);
+    if (indexed.has_value() && *indexed > 0) {
+      fmt::print(stderr, "hyperpix: indexed {} new file(s) in {} for {}\n", *indexed, user.library_dir, user.email);
+    }
+  }
+
+  std::vector<dojio::Ipv4Endpoint> endpoints;
+  if (cli.listens.empty()) {
+    auto endpoint = dojio::Ipv4Endpoint::parse(config.host, config.port);
+    if (!endpoint.has_value()) {
+      fmt::print(stderr, "hyperpix: invalid listen address {}:{}\n", config.host, config.port);
+      return 1;
+    }
+    endpoints.push_back(*endpoint);
+  } else {
+    for (const auto& listen : cli.listens) {
+      const auto endpoint = parse_listen(listen);
+      if (!endpoint.has_value()) {
+        fmt::print(stderr, "hyperpix: {}\n", endpoint.error());
+        return 1;
+      }
+      endpoints.push_back(*endpoint);
+    }
+  }
+
+  std::signal(SIGINT, on_signal);
+  std::signal(SIGTERM, on_signal);
+  if (admin->password_pending()) {
+    fmt::print(stderr, "hyperpix: {} must choose a password on first login at /auth/login\n", config.admin_email);
+  } else {
+    fmt::print(stderr, "hyperpix: administrator account {} (login at /auth/login)\n", config.admin_email);
+  }
+  return run_server(config, db, endpoints);
+}

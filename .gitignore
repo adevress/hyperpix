@@ -1,0 +1,9 @@
+build-agent/
+build/
+data/
+base/
+static/
+*.o
+*.a
+compile_commands.json
+.cache/
