@@ -8,19 +8,24 @@ namespace hyperpix {
 
 std::string cli_usage() {
   return
-      "usage: hyperpix [--db PATH] <command> [options]\n"
+      "usage: hyperpix --db PATH <command> [options]\n"
+      "\n"
+      "global options:\n"
+      "  --db PATH                 database directory (required)\n"
       "\n"
       "commands:\n"
       "  serve                     run the HTTP server\n"
       "      --listen HOST:PORT    listen address (repeatable, e.g. 0.0.0.0:80)\n"
-      "  user create               create an account\n"
+      "  user add                  create an account\n"
       "      --email EMAIL         account email; also the user name (required)\n"
-      "      --folder DIR          collection folder on the server (required)\n"
+      "      --mediadir DIR        photos and media directory, indexed in place (required)\n"
+      "      --datadir DIR         internal content directory, e.g. thumbnails (required)\n"
       "      --admin               grant administrator rights\n"
-      "  user modify               change the collection folder\n"
+      "  user modify               change the media and data directories\n"
       "      --email EMAIL         account email (required)\n"
-      "      --folder DIR          new collection folder, indexed in place (required)\n"
-      "  user delete --email EMAIL delete an account and its library\n"
+      "      --mediadir DIR        new media directory, indexed in place (required)\n"
+      "      --datadir DIR         new internal content directory (required)\n"
+      "  user delete --email EMAIL delete an account (pictures are kept on disk)\n"
       "  user reset --email EMAIL  clear the password so it is chosen on next login\n"
       "  user list                 list accounts\n";
 }
@@ -31,9 +36,10 @@ Result<CliOptions> parse_cli(int argc, char** argv) {
       ("command", "subcommand", cxxopts::value<std::string>())
       ("action", "subcommand action", cxxopts::value<std::string>())
       ("listen", "listen address HOST:PORT (repeatable)", cxxopts::value<std::vector<std::string>>())
-      ("db", "path to the database directory", cxxopts::value<std::string>())
+      ("db", "path to the database directory (required)", cxxopts::value<std::string>())
       ("email", "account email (used as the user name)", cxxopts::value<std::string>())
-      ("folder", "collection folder on the server", cxxopts::value<std::string>())
+      ("mediadir", "account media (photos) directory", cxxopts::value<std::string>())
+      ("datadir", "account internal content directory", cxxopts::value<std::string>())
       ("admin", "grant administrator rights", cxxopts::value<bool>()->default_value("false"))
       ("h,help", "show this help");
   options.parse_positional({"command", "action"});
@@ -56,8 +62,11 @@ Result<CliOptions> parse_cli(int argc, char** argv) {
   if (result.count("email") != 0) {
     cli.email = result["email"].as<std::string>();
   }
-  if (result.count("folder") != 0) {
-    cli.folder = result["folder"].as<std::string>();
+  if (result.count("mediadir") != 0) {
+    cli.media_dir = result["mediadir"].as<std::string>();
+  }
+  if (result.count("datadir") != 0) {
+    cli.data_dir = result["datadir"].as<std::string>();
   }
   cli.admin = result.count("admin") != 0 && result["admin"].as<bool>();
 
@@ -72,20 +81,26 @@ Result<CliOptions> parse_cli(int argc, char** argv) {
     cli.command = Command::Help;
     return cli;
   }
+  if (command != "serve" && command != "user") {
+    return tl::unexpected(fmt::format("unknown command '{}'\n{}", command, cli_usage()));
+  }
+  if (cli.db_path.empty()) {
+    return tl::unexpected(fmt::format("{} requires --db PATH\n{}", command, cli_usage()));
+  }
   if (command == "serve") {
     cli.command = Command::Serve;
     return cli;
   }
-  if (command != "user") {
-    return tl::unexpected(fmt::format("unknown command '{}'\n{}", command, cli_usage()));
-  }
-  if (action == "create") {
+  if (action == "add" || action == "create") { // `create` kept as an alias
     cli.command = Command::UserCreate;
     if (cli.email.empty()) {
-      return tl::unexpected("user create requires --email");
+      return tl::unexpected("user add requires --email");
     }
-    if (cli.folder.empty()) {
-      return tl::unexpected("user create requires --folder");
+    if (cli.media_dir.empty()) {
+      return tl::unexpected("user add requires --mediadir");
+    }
+    if (cli.data_dir.empty()) {
+      return tl::unexpected("user add requires --datadir");
     }
     return cli;
   }
@@ -94,8 +109,11 @@ Result<CliOptions> parse_cli(int argc, char** argv) {
     if (cli.email.empty()) {
       return tl::unexpected("user modify requires --email");
     }
-    if (cli.folder.empty()) {
-      return tl::unexpected("user modify requires --folder");
+    if (cli.media_dir.empty()) {
+      return tl::unexpected("user modify requires --mediadir");
+    }
+    if (cli.data_dir.empty()) {
+      return tl::unexpected("user modify requires --datadir");
     }
     return cli;
   }

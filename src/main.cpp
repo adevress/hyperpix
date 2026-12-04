@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <csignal>
 #include <cstdint>
 #include <cstdlib>
@@ -119,25 +120,27 @@ int run_server(const hyperpix::Config& config, hyperpix::Database& db,
 int run_user_command(const hyperpix::Config& config, hyperpix::Database& db, const hyperpix::CliOptions& cli) {
   switch (cli.command) {
   case hyperpix::Command::UserCreate: {
-    const auto user = hyperpix::create_user(config, db, cli.email, cli.folder, cli.admin);
+    const auto user = hyperpix::create_user(config, db, cli.email, cli.media_dir, cli.data_dir, cli.admin);
     if (!user.has_value()) {
       fmt::print(stderr, "hyperpix: {}\n", user.error());
       return 1;
     }
     const auto stats = db.stats(user->id);
-    fmt::print("created user {} with {} imported asset(s)\n", user->email, stats.assets);
+    fmt::print("created {} {} with {} imported asset(s)\n", user->is_admin() ? "administrator" : "user",
+               user->email, stats.assets);
     fmt::print("the user will choose a password on first login at /auth/login\n");
     return 0;
   }
   case hyperpix::Command::UserModify: {
-    const auto user = hyperpix::modify_user(config, db, cli.email, cli.folder);
+    const auto user = hyperpix::modify_user(config, db, cli.email, cli.media_dir, cli.data_dir);
     if (!user.has_value()) {
       fmt::print(stderr, "hyperpix: {}\n", user.error());
       return 1;
     }
     const auto stats = db.stats(user->id);
-    fmt::print("updated user {} (collection: {}, {} asset(s))\n", user->email,
-               user->library_dir.empty() ? "managed" : user->library_dir, stats.assets);
+    fmt::print("updated user {} (media: {}, data: {}, {} asset(s))\n", user->email,
+               user->media_dir.empty() ? "managed" : user->media_dir,
+               user->data_dir.empty() ? "managed" : user->data_dir, stats.assets);
     return 0;
   }
   case hyperpix::Command::UserReset: {
@@ -155,7 +158,7 @@ int run_user_command(const hyperpix::Config& config, hyperpix::Database& db, con
       fmt::print(stderr, "hyperpix: {}\n", removed.error());
       return 1;
     }
-    fmt::print("deleted user {} and {} asset(s)\n", cli.email, *removed);
+    fmt::print("deleted user {} and {} asset record(s); the pictures are left on disk\n", cli.email, *removed);
     return 0;
   }
   case hyperpix::Command::UserList: {
@@ -191,9 +194,7 @@ int main(int argc, char** argv) {
   }
 
   hyperpix::Config config = hyperpix::load_config();
-  if (!cli.db_path.empty()) {
-    config.db_path = cli.db_path;
-  }
+  config.db_path = cli.db_path; // --db is mandatory for every command
   if (cli.command != hyperpix::Command::Serve) {
     std::error_code error;
     std::filesystem::create_directories(config.originals_dir, error);
@@ -203,11 +204,6 @@ int main(int argc, char** argv) {
   hyperpix::Database db{config.db_path};
   if (const auto opened = db.open(); !opened.has_value()) {
     fmt::print(stderr, "hyperpix: {}\n", opened.error());
-    return 1;
-  }
-  const auto admin = db.ensure_admin(config);
-  if (!admin.has_value()) {
-    fmt::print(stderr, "hyperpix: could not create the administrator account\n");
     return 1;
   }
   // Account names are email addresses; fix up any record created before this rule.
@@ -226,12 +222,12 @@ int main(int argc, char** argv) {
   // Pick up pictures added to a user's collection folder while the server was
   // not running: the folder is the source of truth for that account.
   for (const auto& user : db.users()) {
-    if (user.library_dir.empty()) {
+    if (user.media_dir.empty()) {
       continue;
     }
     const auto indexed = hyperpix::sync_library(config, db, user);
     if (indexed.has_value() && *indexed > 0) {
-      fmt::print(stderr, "hyperpix: indexed {} new file(s) in {} for {}\n", *indexed, user.library_dir, user.email);
+      fmt::print(stderr, "hyperpix: indexed {} new file(s) in {} for {}\n", *indexed, user.media_dir, user.email);
     }
   }
 
@@ -256,10 +252,11 @@ int main(int argc, char** argv) {
 
   std::signal(SIGINT, on_signal);
   std::signal(SIGTERM, on_signal);
-  if (admin->password_pending()) {
-    fmt::print(stderr, "hyperpix: {} must choose a password on first login at /auth/login\n", config.admin_email);
-  } else {
-    fmt::print(stderr, "hyperpix: administrator account {} (login at /auth/login)\n", config.admin_email);
+  const auto users = db.users();
+  const bool has_admin = std::any_of(users.begin(), users.end(), [](const hyperpix::User& user) { return user.is_admin(); });
+  if (!has_admin) {
+    fmt::print(stderr, "hyperpix: no administrator account yet; create one with "
+                       "'hyperpix user add --db DB --email YOU@EXAMPLE --datadir DIR --admin'\n");
   }
   return run_server(config, db, endpoints);
 }

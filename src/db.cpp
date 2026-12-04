@@ -8,8 +8,6 @@
 
 #include <fmt/format.h>
 
-#include "crypto.hpp"
-
 namespace hyperpix {
 
 namespace {
@@ -153,24 +151,6 @@ std::vector<User> Database::users() {
     }
   }
   return result;
-}
-
-std::optional<User> Database::ensure_admin(const Config& config) {
-  if (const auto existing = user_by_email(config.admin_email); existing.has_value()) {
-    return existing;
-  }
-  User admin;
-  admin.id = random_uuid();
-  admin.email = config.admin_email;
-  admin.name = config.admin_email; // account names are email addresses
-  admin.password_hash = hash_password(config.admin_password);
-  admin.flags = static_cast<std::uint8_t>(1U << k_user_admin);
-  admin.created_at = now_ms();
-  admin.library_dir = config.originals_dir; // managed collection for the bootstrap account
-  if (const auto result = put_user(admin); !result.has_value()) {
-    return std::nullopt;
-  }
-  return admin;
 }
 
 VoidResult Database::erase_user(const User& user) {

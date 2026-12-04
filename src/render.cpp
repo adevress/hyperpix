@@ -247,10 +247,6 @@ std::string login_page(const Config& config, std::string_view error, std::string
                        std::string_view next) {
   const std::string error_html = error.empty() ? std::string{}
                                                : fmt::format(R"(<div class="form-error">{}</div>)", html_escape(error));
-  const std::string oidc_html =
-      config.oidc.enabled
-          ? fmt::format(R"(<a class="btn full oidc" href="/auth/oidc/login">{}</a>)", "Sign in with OIDC")
-          : R"(<div class="login-hint">OIDC is not configured (set HYPERPIX_OIDC_ISSUER and HYPERPIX_OIDC_CLIENT_ID).</div>)";
   return fmt::format(
       R"(<!DOCTYPE html>
 <html lang="en" class="dark">
@@ -267,17 +263,16 @@ std::string login_page(const Config& config, std::string_view error, std::string
   <div class="auth-logo">{1}<div><div class="auth-brand">{0}</div><div class="auth-sub">Your self-hosted photo library</div></div></div>
   {2}
   <form method="post" action="/auth/login" class="auth-form">
-    <input type="hidden" name="next" value="{5}">
+    <input type="hidden" name="next" value="{4}">
     <label>Email<input type="email" name="email" value="{3}" autocomplete="username" required autofocus></label>
     <label>Password<input type="password" name="password" autocomplete="current-password" required></label>
     <button class="btn primary full" type="submit">Log in</button>
   </form>
-  {4}
   <div class="auth-footer">Hyperpix v0.1 · Single binary · C++</div>
 </main>
 </body>
 </html>)",
-      html_escape(config.instance_name), logo(44), error_html, html_escape(email), oidc_html, html_escape(next));
+      html_escape(config.instance_name), logo(44), error_html, html_escape(email), html_escape(next));
 }
 
 std::string welcome_page(const Config& config, std::string_view email, std::string_view error,

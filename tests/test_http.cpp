@@ -97,6 +97,59 @@ TEST_CASE("http: login honors a local next target and rejects external ones") {
   const auto redirect_out = dispatch_route(app, hyperpix::test::make_request("POST", "/auth/login", "email=user%40test.local&password=secret&next=%2F%2Fevil.example"));
   CHECK(redirect_out.status == 303);
   CHECK(hyperpix::test::header_of(redirect_out, "location").value_or("") == "/photos");
+
+  // a backslash is normalized to '/' by browsers: reject it too
+  const auto redirect_backslash = dispatch_route(app, hyperpix::test::make_request(
+                                                            "POST", "/auth/login",
+                                                            "email=user%40test.local&password=secret&next=%2F%5Cevil.example"));
+  CHECK(redirect_backslash.status == 303);
+  CHECK(hyperpix::test::header_of(redirect_backslash, "location").value_or("") == "/photos");
+}
+
+TEST_CASE("http: non-inline content types are forced to a download") {
+  hyperpix::test::TempDir dir;
+  const auto config = hyperpix::test::config_for(dir);
+  auto db = hyperpix::test::open_db(config);
+  const auto user = hyperpix::test::make_user(*db, "user@test.local");
+  auto svg = hyperpix::test::make_asset(config, *db, user.id, "evil.svg", 1'700'000'000'000);
+  svg.mime_type = "image/svg+xml";
+  REQUIRE(db->put_asset(svg, svg).has_value());
+  auto html = hyperpix::test::make_asset(config, *db, user.id, "evil.html", 1'700'000'001'000);
+  html.mime_type = "text/html";
+  REQUIRE(db->put_asset(html, html).has_value());
+  const auto jpeg = hyperpix::test::make_asset(config, *db, user.id, "ok.jpg", 1'700'000'002'000);
+  App app(config, *db);
+  const auto token = hyperpix::test::make_session(*db, user.id);
+
+  const auto svg_media = app.resolve_media(hyperpix::test::make_request("GET", "/api/assets/" + svg.id + "/original", {}, token));
+  CHECK(svg_media.ok);
+  CHECK(svg_media.mime == "application/octet-stream");
+  CHECK(svg_media.disposition.rfind("attachment", 0) == 0);
+  const auto html_media = app.resolve_media(hyperpix::test::make_request("GET", "/api/assets/" + html.id + "/original", {}, token));
+  CHECK(html_media.mime == "application/octet-stream");
+  // a real image is still served inline
+  const auto jpeg_media = app.resolve_media(hyperpix::test::make_request("GET", "/api/assets/" + jpeg.id + "/original", {}, token));
+  CHECK(jpeg_media.mime == "image/jpeg");
+  CHECK(jpeg_media.disposition.empty());
+}
+
+TEST_CASE("http: repeated failed logins are throttled") {
+  hyperpix::test::TempDir dir;
+  const auto config = hyperpix::test::config_for(dir);
+  auto db = hyperpix::test::open_db(config);
+  (void)hyperpix::test::make_user(*db, "throttle@test.local", false, "secret");
+  App app(config, *db);
+
+  for (std::int32_t i = 0; i < 8; i += 1) {
+    const auto failed = dispatch_route(app, hyperpix::test::make_request(
+                                                 "POST", "/auth/login", "email=throttle%40test.local&password=wrong"));
+    CHECK(failed.status == 401);
+  }
+  CHECK(dispatch_route(app, hyperpix::test::make_request(
+                                   "POST", "/auth/login", "email=throttle%40test.local&password=wrong")).status == 429);
+  // locked for the cooldown even with the right password
+  CHECK(dispatch_route(app, hyperpix::test::make_request(
+                                   "POST", "/auth/login", "email=throttle%40test.local&password=secret")).status == 429);
 }
 
 TEST_CASE("http: login sets an HttpOnly session cookie and authorizes pages") {
@@ -126,8 +179,10 @@ TEST_CASE("http: uploads are written into the user's collection folder") {
   const auto config = hyperpix::test::config_for(dir);
   auto db = hyperpix::test::open_db(config);
   const std::string folder = dir.path + "/collection";
+  const std::string data = dir.path + "/collector-data";
   std::filesystem::create_directories(folder);
-  const auto user = hyperpix::create_user(config, *db, "collector@test.local", folder, false);
+  std::filesystem::create_directories(data);
+  const auto user = hyperpix::create_user(config, *db, "collector@test.local", folder, data, false);
   REQUIRE(user.has_value());
   App app(config, *db);
   const auto token = hyperpix::test::make_session(*db, user->id);
@@ -168,7 +223,11 @@ TEST_CASE("http: first login uses the welcome page to set a password") {
   hyperpix::test::TempDir dir;
   const auto config = hyperpix::test::config_for(dir);
   auto db = hyperpix::test::open_db(config);
-  const auto created = hyperpix::create_user(config, *db, "new@test.local", dir.path, false);
+  const std::string media = dir.path + "/new-media";
+  const std::string data = dir.path + "/new-data";
+  std::filesystem::create_directories(media);
+  std::filesystem::create_directories(data);
+  const auto created = hyperpix::create_user(config, *db, "new@test.local", media, data, false);
   REQUIRE(created.has_value());
   App app(config, *db);
 

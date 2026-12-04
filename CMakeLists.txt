@@ -131,6 +131,11 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME hyperpix_gui_tests
            COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/test_gui.py $<TARGET_FILE:hyperpix>)
   set_tests_properties(hyperpix_gui_tests PROPERTIES LABELS "hyperpix;gui")
+
+  # Headless mobile layout test (skips when firefox/geckodriver are absent).
+  add_test(NAME hyperpix_mobile_gui_tests
+           COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/test_mobile_gui.py $<TARGET_FILE:hyperpix>)
+  set_tests_properties(hyperpix_mobile_gui_tests PROPERTIES LABELS "hyperpix;gui")
 endif()
 
 install(TARGETS hyperpix RUNTIME DESTINATION bin)

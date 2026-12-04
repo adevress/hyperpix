@@ -8,7 +8,7 @@ namespace hyperpix {
 
 namespace {
 
-constexpr std::uint8_t k_schema_version = 2;
+constexpr std::uint8_t k_schema_version = 3;
 
 class Encoder {
 public:
@@ -196,7 +196,8 @@ std::string encode_user(const User& value) {
   out.u8(value.flags);
   out.i64(value.created_at);
   out.str(value.storage_label);
-  out.str(value.library_dir);
+  out.str(value.media_dir);
+  out.str(value.data_dir);
   return out.take();
 }
 
@@ -215,7 +216,10 @@ tl::expected<User, DecodeError> decode_user(std::string_view data) {
   in.i64(value.created_at);
   in.str(value.storage_label);
   if (version >= 2) {
-    in.str(value.library_dir);
+    in.str(value.media_dir); // v2 called this field `library_dir`
+  }
+  if (version >= 3) {
+    in.str(value.data_dir);
   }
   if (in.failed() || !in.at_end()) {
     return tl::unexpected("corrupt user record");

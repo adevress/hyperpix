@@ -24,13 +24,14 @@ struct StoredAsset {
   bool duplicate = false;
 };
 
-/// Stores one uploaded file. When library_dir is not empty the file is written
-/// there, otherwise into the managed originals directory. `fallback_taken` is
-/// used when the payload carries no EXIF date (0 means "now").
+/// Stores one uploaded file. When media_dir is not empty the file is written
+/// there, otherwise into the managed originals directory. Derived images go
+/// into data_dir (the account's internal directory). `fallback_taken` is used
+/// when the payload carries no EXIF date (0 means "now").
 [[nodiscard]] Result<StoredAsset> store_asset_bytes(const Config& config, Database& db, const std::string& owner_id,
-                                                    const std::string& library_dir, const std::string& filename,
-                                                    std::string_view bytes, std::string_view mime_type = {},
-                                                    std::int64_t fallback_taken = 0);
+                                                    const std::string& media_dir, const std::string& data_dir,
+                                                    const std::string& filename, std::string_view bytes,
+                                                    std::string_view mime_type = {}, std::int64_t fallback_taken = 0);
 
 /// Indexes in place every media file below dir that is not already part of the
 /// user's library (matching on the absolute path). Returns the number of newly
@@ -38,24 +39,28 @@ struct StoredAsset {
 [[nodiscard]] Result<std::uint64_t> sync_directory(const Config& config, Database& db, const User& user,
                                                    const std::string& dir);
 
-/// Indexes the user's configured folder (a no-op when none is set).
+/// Indexes the user's media directory (a no-op when none is set).
 [[nodiscard]] Result<std::uint64_t> sync_library(const Config& config, Database& db, const User& user);
 
 /// Alias of sync_directory, kept for callers that import a specific folder.
 [[nodiscard]] Result<std::uint64_t> import_directory(const Config& config, Database& db, const User& user,
                                                      const std::string& dir);
 
-/// Creates a user with no password (chosen on first login) and indexes the
-/// folder as their collection. The email is mandatory and must be a valid
-/// email address; the folder is mandatory and must exist. The user's name is
-/// the email address itself.
+/// Creates a user with no password (chosen on first login) and indexes its
+/// media directory as the collection. The email must be a valid email address;
+/// media_dir (photos and media) and data_dir (internal content, e.g.
+/// thumbnails) are both mandatory, must exist with read/write/search rights and
+/// must be different, non-overlapping directories. The user's name is the email
+/// address itself.
 [[nodiscard]] Result<User> create_user(const Config& config, Database& db, std::string_view email,
-                                       std::string_view folder, bool admin = false);
+                                       std::string_view media_dir, std::string_view data_dir,
+                                       bool admin = false);
 
-/// Changes a user's collection folder (mandatory) and re-indexes it. Existing
-/// assets keep their file paths.
+/// Changes a user's media and data directories (both mandatory, validated with
+/// dojio) and re-indexes the media directory. Existing assets keep their file
+/// paths.
 [[nodiscard]] Result<User> modify_user(const Config& config, Database& db, std::string_view email,
-                                       std::string_view folder);
+                                       std::string_view media_dir, std::string_view data_dir);
 
 /// Makes every account name equal to its email (the naming rule), persisting
 /// the fix-ups. Returns the number of records updated.

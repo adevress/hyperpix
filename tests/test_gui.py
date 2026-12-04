@@ -99,7 +99,9 @@ def main():
     root = tempfile.mkdtemp(prefix="hyperpix_gui_")
     data = os.path.join(root, "data")
     collection = os.path.join(root, "collection")
+    userdata = os.path.join(root, "userdata")
     os.makedirs(collection, exist_ok=True)
+    os.makedirs(userdata, exist_ok=True)
     with open(os.path.join(collection, "existing.png"), "wb") as handle:
         handle.write(make_png(64, 48, 3))
 
@@ -107,19 +109,19 @@ def main():
     env.update(
         HYPERPIX_DATA_DIR=data,
         HYPERPIX_SEED_DEMO="0",
-        HYPERPIX_ADMIN_PASSWORD="admin",
-        HYPERPIX_HOST="127.0.0.1",
     )
     db = os.path.join(data, "db")
 
     # create a collection user through the CLI
     created = subprocess.run(
-        [BINARY, "user", "create", "--db", db, "--email", "gui@test.local", "--folder", collection],
+        [BINARY, "user", "add", "--db", db, "--email", "gui@test.local",
+         "--mediadir", collection, "--datadir", userdata],
         env=env, capture_output=True, text=True,
     )
-    check(created.returncode == 0, f"user create CLI: {created.stderr.strip() or created.stdout.strip()}")
+    check(created.returncode == 0, f"user add CLI: {created.stderr.strip() or created.stdout.strip()}")
 
     port = free_port()
+    env["HYPERPIX_BASE_URL"] = f"http://127.0.0.1:{port}"
     log_path = os.path.join(root, "server.log")
     log = open(log_path, "w")
     server = subprocess.Popen(
@@ -230,6 +232,28 @@ def main():
               "map page ships map.js and marker data")
         status, _, body = anon.request("GET", f"/assets/{asset_id}/location", headers={"HX-Request": "true"})
         check(status == 200 and b"location-picker" in body, "location editor modal renders a Leaflet picker")
+
+        # 11. security: response hardening and non-inline uploads
+        status, headers, _ = anon.request("GET", "/photos")
+        check(headers.get("X-Content-Type-Options") == "nosniff" and bool(headers.get("Content-Security-Policy")),
+              "HTML responses set nosniff and a CSP")
+        boundary, payload = multipart("evil.svg",
+                                      b"<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>",
+                                      "image/svg+xml")
+        anon.request("POST", "/api/assets", payload,
+                     {"Content-Type": f"multipart/form-data; boundary={boundary}", "HX-Request": "true"})
+        status, _, assets_body = anon.request("GET", "/api/assets")
+        svg = next((a for a in json.loads(assets_body)["data"] if a["originalFileName"] == "evil.svg"), None)
+        check(svg is not None, "svg upload accepted")
+        status, headers, _ = anon.request("GET", f"/api/assets/{svg['id']}/original")
+        check(status == 200 and headers.get("Content-Type") == "application/octet-stream"
+              and "attachment" in (headers.get("Content-Disposition") or ""),
+              "non-inline upload is served as an octet-stream attachment")
+
+        # share URLs must not be built from the Host header
+        status, _, body = anon.request("GET", "/sharing/links", headers={"Host": "evil.example"})
+        check(b"evil.example" not in body and f"127.0.0.1:{port}".encode() in body,
+              "share URLs use the configured base URL, not the Host header")
 
         print("ALL GUI INTERACTION CHECKS PASSED")
     finally:

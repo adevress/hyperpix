@@ -2,6 +2,9 @@
 // every form/action; this file only covers what HTMX cannot: theming, the
 // clipboard, the upload overlay/progress + drag & drop, the mobile sidebar, the
 // viewer info drawer/keyboard and modal dismissal.
+//
+// Everything is delegated on `document`: HTMX hx-boost replaces the whole <body>
+// on navigation, so per-element listeners would be lost after the first swap.
 (() => {
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
@@ -13,6 +16,8 @@
     clearTimeout(el._t);
     el._t = setTimeout(() => { el.hidden = true; }, 2800);
   };
+  const isMobile = () => window.matchMedia('(max-width: 850px)').matches;
+  const closeSidebar = () => document.body.classList.remove('sidebar-open');
 
   // ---- theme -------------------------------------------------------------
   try {
@@ -23,18 +28,6 @@
       document.cookie = `hyperpix_theme=${stored}; path=/; max-age=31536000; samesite=lax`;
     }
   } catch {}
-  const themeToggle = $('#theme-toggle');
-  themeToggle?.addEventListener('click', () => {
-    const light = document.documentElement.classList.toggle('light');
-    document.documentElement.classList.toggle('dark', !light);
-    const theme = light ? 'light' : 'dark';
-    localStorage.setItem('hyperpix-theme', theme);
-    document.cookie = `hyperpix_theme=${theme}; path=/; max-age=31536000; samesite=lax`;
-    themeToggle.classList.toggle('light', light);
-  });
-
-  // ---- mobile sidebar ----------------------------------------------------
-  $('[data-toggle-sidebar]')?.addEventListener('click', () => document.body.classList.toggle('sidebar-open'));
 
   // ---- clipboard (with a fallback for plain HTTP / non-secure contexts) ---
   const copyText = async (text) => {
@@ -59,67 +52,102 @@
       return false;
     }
   };
+
+  const modalRoot = () => $('#modal-root');
+  const closeModal = () => { const root = modalRoot(); if (root) root.innerHTML = ''; };
+
+  // ---- one delegated click handler ---------------------------------------
   document.addEventListener('click', async (event) => {
-    const trigger = event.target.closest('[data-copy]');
-    if (!trigger) return;
-    event.preventDefault();
-    const text = trigger.dataset.copy || trigger.closest('.share-url')?.querySelector('input')?.value || '';
-    toast((await copyText(text)) ? 'Link copied' : 'Copy failed — select the link and press Ctrl+C');
-  });
-
-  // ---- modals: HTMX loads them into #modal-root; close clears it ----------
-  const modalRoot = $('#modal-root');
-  const closeModal = () => { if (modalRoot) modalRoot.innerHTML = ''; };
-  document.addEventListener('click', (event) => {
-    if (event.target.closest('[data-close-modal]') || event.target.classList.contains('modal')) closeModal();
-  });
-
-  // ---- viewer: info drawer + keyboard ------------------------------------
-  const viewer = $('.viewer');
-  document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') {
-      if (modalRoot && modalRoot.innerHTML) { closeModal(); return; }
-      if (viewer) window.location.href = '/photos';
+    const toggle = event.target.closest('[data-toggle-sidebar]');
+    if (toggle) {
+      document.body.classList.toggle('sidebar-open');
       return;
     }
-    if (!viewer) return;
-    if (event.key === 'i') $('#info-panel')?.classList.toggle('open');
-    if (event.key === 'ArrowLeft' && viewer.dataset.prev) window.location.href = `/photos/${viewer.dataset.prev}`;
-    if (event.key === 'ArrowRight' && viewer.dataset.next) window.location.href = `/photos/${viewer.dataset.next}`;
+
+    const theme = event.target.closest('#theme-toggle, [data-theme-toggle]');
+    if (theme) {
+      const light = document.documentElement.classList.toggle('light');
+      document.documentElement.classList.toggle('dark', !light);
+      const value = light ? 'light' : 'dark';
+      localStorage.setItem('hyperpix-theme', value);
+      document.cookie = `hyperpix_theme=${value}; path=/; max-age=31536000; samesite=lax`;
+      return;
+    }
+
+    if (event.target.closest('[data-close-modal]') || event.target.classList.contains('modal')) {
+      closeModal();
+      return;
+    }
+    if (event.target.closest('[data-toggle-info]')) {
+      $('#info-panel')?.classList.toggle('open');
+      return;
+    }
+    if (event.target.closest('[data-close-info]')) {
+      $('#info-panel')?.classList.remove('open');
+      return;
+    }
+
+    const copy = event.target.closest('[data-copy]');
+    if (copy) {
+      event.preventDefault();
+      const text = copy.dataset.copy || copy.closest('.share-url')?.querySelector('input')?.value || '';
+      toast((await copyText(text)) ? 'Link copied' : 'Copy failed — select the link and press Ctrl+C');
+      return;
+    }
+
+    // Mobile off-canvas sidebar: close on a tab/link tap, or a tap outside.
+    if (isMobile() && document.body.classList.contains('sidebar-open')) {
+      if (event.target.closest('.sidebar a') || (!event.target.closest('.sidebar') && !toggle)) closeSidebar();
+    }
   });
-  $('[data-toggle-info]')?.addEventListener('click', () => $('#info-panel')?.classList.toggle('open'));
-  $('[data-close-info]')?.addEventListener('click', () => $('#info-panel')?.classList.remove('open'));
+
+  // ---- viewer + sidebar keyboard -----------------------------------------
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') {
+      const viewer = $('.viewer');
+      if (!viewer) return;
+      if (event.key === 'i') $('#info-panel')?.classList.toggle('open');
+      if (event.key === 'ArrowLeft' && viewer.dataset.prev) window.location.href = `/photos/${viewer.dataset.prev}`;
+      if (event.key === 'ArrowRight' && viewer.dataset.next) window.location.href = `/photos/${viewer.dataset.next}`;
+      return;
+    }
+    if (document.body.classList.contains('sidebar-open')) { closeSidebar(); return; }
+    const root = modalRoot();
+    if (root && root.innerHTML) { closeModal(); return; }
+    if ($('.viewer')) window.location.href = '/photos';
+  });
 
   // ---- upload: HTMX does the request; JS shows progress + drag & drop -----
-  const overlay = $('#upload-overlay');
-  const progress = $('#upload-progress');
-  const status = $('#upload-status');
-  const uploadInput = $('#upload-input');
+  const overlay = () => $('#upload-overlay');
+  const progress = () => $('#upload-progress');
+  const status = () => $('#upload-status');
   document.addEventListener('htmx:beforeRequest', (event) => {
     if (!event.detail.elt?.closest?.('.upload-form')) return;
-    if (overlay) overlay.hidden = false;
-    if (progress) progress.style.width = '0%';
-    if (status) status.textContent = 'Uploading…';
+    if (overlay()) overlay().hidden = false;
+    if (progress()) progress().style.width = '0%';
+    if (status()) status().textContent = 'Uploading…';
   });
-  document.body.addEventListener('htmx:xhr:progress', (event) => {
-    if (!event.detail.total || !progress) return;
-    progress.style.width = `${Math.round((event.detail.loaded / event.detail.total) * 100)}%`;
+  document.addEventListener('htmx:xhr:progress', (event) => {
+    if (!event.detail.total || !progress()) return;
+    progress().style.width = `${Math.round((event.detail.loaded / event.detail.total) * 100)}%`;
   });
-  document.body.addEventListener('htmx:afterRequest', (event) => {
+  document.addEventListener('htmx:afterRequest', (event) => {
     if (!event.detail.elt?.closest?.('.upload-form')) return;
-    if (overlay) setTimeout(() => { overlay.hidden = true; }, 400);
+    const el = overlay();
+    if (el) setTimeout(() => { el.hidden = true; }, 400);
   });
-  document.body.addEventListener('htmx:responseError', () => {
-    if (status) status.textContent = 'Upload failed';
+  document.addEventListener('htmx:responseError', () => {
+    if (status()) status().textContent = 'Upload failed';
     toast('Upload failed');
   });
   for (const type of ['dragenter', 'dragover']) {
     document.addEventListener(type, (event) => { if (event.dataTransfer?.types?.includes('Files')) event.preventDefault(); });
   }
   document.addEventListener('drop', (event) => {
-    if (!event.dataTransfer?.files?.length || !uploadInput) return;
+    const input = $('#upload-input');
+    if (!event.dataTransfer?.files?.length || !input) return;
     event.preventDefault();
-    uploadInput.files = event.dataTransfer.files;
-    uploadInput.dispatchEvent(new Event('change', { bubbles: true }));
+    input.files = event.dataTransfer.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
   });
 })();

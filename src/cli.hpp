@@ -1,7 +1,8 @@
 #pragma once
 
 /// Command line parsing (cxxopts): `hyperpix serve` runs the server and
-/// `hyperpix user create|delete|list` manages accounts.
+/// `hyperpix user add|modify|delete|reset|list` manages accounts. Hyperpix never
+/// creates an administrator by itself: `user add --admin` does.
 
 #include <cstdint>
 #include <string>
@@ -16,10 +17,11 @@ enum class Command : std::uint8_t { Help, Serve, UserCreate, UserModify, UserDel
 struct CliOptions {
   Command command = Command::Help;
   std::vector<std::string> listens; // "host:port" values (serve)
-  std::string db_path;              // overrides HYPERPIX_DB_PATH when set
-  std::string email;  // user create/modify/delete/reset (also the user name)
-  std::string folder; // user create/modify (collection folder on the server)
-  bool admin = false;               // user create
+  std::string db_path; // mandatory for every command (--db PATH)
+  std::string email;     // user add/modify/delete/reset (also the user name)
+  std::string media_dir; // user add/modify: media (photos) directory (--mediadir DIR)
+  std::string data_dir;  // user add/modify: internal content directory (--datadir DIR)
+  bool admin = false;    // user add --admin grants administrator rights
 };
 
 /// Parses argv. On error returns the message (already suitable for stderr).

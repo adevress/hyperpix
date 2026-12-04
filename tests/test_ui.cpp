@@ -69,6 +69,13 @@ TEST_CASE("ui: only HTMX-uncoverable behaviour remains in app.js") {
   // The old hand-written navigation is gone: HTMX drives it now.
   CHECK(js.find("IntersectionObserver") == std::string::npos);
   CHECK(js.find("htmx:xhr:progress") != std::string::npos);
+  // Mobile off-canvas sidebar closes on navigation.
+  CHECK(js.find("sidebar-open") != std::string::npos);
+  CHECK(js.find("matchMedia") != std::string::npos);
+  CHECK(js.find("closeSidebar") != std::string::npos);
+  // Handlers are delegated so they survive an hx-boost body swap.
+  CHECK(js.find("closest('[data-toggle-sidebar]')") != std::string::npos);
+  CHECK(js.find("closest('#theme-toggle, [data-theme-toggle]')") != std::string::npos);
   // Theme is persisted to a cookie the server can read back.
   CHECK(js.find("hyperpix_theme") != std::string::npos);
   CHECK(js.find("document.cookie") != std::string::npos);
@@ -101,6 +108,16 @@ TEST_CASE("ui: navbar uses HTMX for upload and a native details menu") {
   CHECK(viewer.find("hx-target=\"#modal-root\"") != std::string::npos);
   CHECK(viewer.find("hx-post=\"/assets/asset-1/favorite\"") != std::string::npos);
   CHECK(viewer.find("hx-get=\"/assets/asset-1/location\"") != std::string::npos);
+}
+
+TEST_CASE("ui: mobile layout lets the search bar shrink") {
+  const std::string css = std::string{hyperpix::app_css()};
+  // The searchbar/input and navbar must be allowed to shrink so the top bar
+  // never overflows the viewport on phones; the action group must not.
+  CHECK(css.find(".searchbar{flex:1 1 auto;min-width:0") != std::string::npos);
+  CHECK(css.find(".searchbar input{flex:1 1 auto;min-width:0;width:100%") != std::string::npos);
+  CHECK(css.find(".navbar-actions{display:flex;align-items:center;gap:8px;margin-left:auto;flex:none}") != std::string::npos);
+  CHECK(css.find("min-width:0;background:var(--bg);border-bottom:1px solid var(--border)") != std::string::npos);
 }
 
 TEST_CASE("ui: map.js is always loaded and pulls Leaflet in lazily") {

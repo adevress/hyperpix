@@ -1,5 +1,5 @@
 build-agent/
-build/
+build-*
 data/
 base/
 static/
@@ -7,3 +7,4 @@ static/
 *.a
 compile_commands.json
 .cache/
+instructions/*

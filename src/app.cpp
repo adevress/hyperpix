@@ -9,6 +9,7 @@
 #include <ctime>
 #include <filesystem>
 #include <map>
+#include <mutex>
 #include <set>
 #include <unordered_map>
 #include <unordered_set>
@@ -52,12 +53,73 @@ Auth authenticate(Database& db, const HttpRequest& request) {
 
 std::string display_date(std::int64_t ms) { return format_compact_date(ms); }
 
+/// Per-account failed-login throttle (single process): N failures within a
+/// window lock the account for a cooldown. Combined with a dummy PBKDF2 for
+/// unknown users to avoid a user-enumeration timing side channel.
+class LoginThrottle {
+public:
+  [[nodiscard]] bool allow(const std::string& key, std::int64_t now) {
+    std::lock_guard lock{mutex_};
+    auto& entry = entries_[key];
+    if (entry.locked_until > now) {
+      return false;
+    }
+    if (now - entry.window_start > k_window_ms) {
+      entry.count = 0;
+      entry.window_start = now;
+    }
+    return entry.count < k_max_failures;
+  }
+  void fail(const std::string& key, std::int64_t now) {
+    std::lock_guard lock{mutex_};
+    auto& entry = entries_[key];
+    if (now - entry.window_start > k_window_ms) {
+      entry.count = 0;
+      entry.window_start = now;
+    }
+    entry.count += 1;
+    if (entry.count >= k_max_failures) {
+      entry.locked_until = now + k_window_ms;
+    }
+  }
+  void success(const std::string& key) {
+    std::lock_guard lock{mutex_};
+    entries_.erase(key);
+  }
+
+private:
+  struct Entry {
+    std::int32_t count = 0;
+    std::int64_t window_start = 0;
+    std::int64_t locked_until = 0;
+  };
+  static constexpr std::int32_t k_max_failures = 8;
+  static constexpr std::int64_t k_window_ms = 15 * 60 * 1000;
+  std::mutex mutex_;
+  std::unordered_map<std::string, Entry> entries_;
+};
+
+LoginThrottle& login_throttle() {
+  static LoginThrottle throttle;
+  return throttle;
+}
+
+/// A real PBKDF2 hash verified against unknown accounts so the response time
+/// does not reveal whether the email exists.
+const std::string& dummy_password_hash() {
+  static const std::string hash = hash_password("hyperpix-unknown-account-timing");
+  return hash;
+}
+
 /// Only allows local, single-slash paths as post-login redirect targets.
 std::string safe_next(std::string_view value, std::string_view fallback) {
   if (value.empty() || value.front() != '/' || (value.size() > 1 && value[1] == '/')) {
     return std::string{fallback};
   }
-  if (value.find('\r') != std::string_view::npos || value.find('\n') != std::string_view::npos) {
+  // reject control chars and backslashes: browsers normalize '\\' to '/' in the
+  // Location header, so "/\\evil.com" would become a protocol-relative redirect
+  if (value.find('\r') != std::string_view::npos || value.find('\n') != std::string_view::npos ||
+      value.find('\\') != std::string_view::npos) {
     return std::string{fallback};
   }
   return std::string{value};
@@ -207,7 +269,7 @@ HttpResponse upload_assets(const Config& config, Database& db, App::Jobs& jobs, 
       continue;
     }
     const auto part_content_type = part.content_type();
-    const auto stored = store_asset_bytes(config, db, user.id, user.library_dir, *filename, part.data,
+    const auto stored = store_asset_bytes(config, db, user.id, user.media_dir, user.data_dir, *filename, part.data,
                                           part_content_type.value_or(std::string_view{}), 0);
     if (!stored.has_value()) {
       jobs.errors += 1;
@@ -265,7 +327,17 @@ MediaResolution pick_media(const Asset& asset, std::string_view variant, bool do
   } else {
     resolution.path = asset.original_path;
   }
-  if (download) {
+  // Only serve formats the browser can render safely inline. Anything else
+  // (HTML, SVG, ...) is forced to a download so an uploaded file can never
+  // execute scripts in the application origin.
+  const bool safe_inline = resolution.mime == "image/jpeg" || resolution.mime == "image/png" ||
+                           resolution.mime == "image/gif" || resolution.mime == "image/webp" ||
+                           resolution.mime == "image/avif" || resolution.mime == "image/bmp" ||
+                           starts_with(resolution.mime, "video/") || starts_with(resolution.mime, "audio/");
+  if (!safe_inline) {
+    resolution.mime = "application/octet-stream";
+    resolution.disposition = fmt::format(R"(attachment; filename="{}")", asset.original_name);
+  } else if (download) {
     resolution.disposition = fmt::format(R"(attachment; filename="{}")", asset.original_name);
   }
   return resolution;
@@ -362,6 +434,13 @@ void complete_response(kiwaii::http::RequestResponder respond, HttpResponse resp
     }
   }
   out.headers.set("content-type", response.content_type);
+  out.headers.set("x-content-type-options", "nosniff");
+  if (starts_with(response.content_type, "text/html")) {
+    out.headers.set("content-security-policy",
+                    "default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org https://*.tile.openstreetmap.org; "
+                    "style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; base-uri 'self'; "
+                    "form-action 'self'; frame-ancestors 'none'");
+  }
   out.body = std::move(response.body);
   respond(std::move(out));
 }
@@ -463,16 +542,25 @@ void App::seed_demo() {
   if (!config_.seed_demo) {
     return;
   }
-  const auto admin = db_.ensure_admin(config_);
-  if (!admin.has_value()) {
+  // Demo data is owned by an existing account: hyperpix never creates a
+  // default administrator, so an operator has to add one first with
+  // `hyperpix user add --admin`.
+  const auto users = db_.users();
+  if (users.empty()) {
     return;
   }
-  if (db_.stats(admin->id).assets != 0) {
+  const auto admin_it = std::find_if(users.begin(), users.end(), [](const User& user) { return user.is_admin(); });
+  const User& admin = admin_it != users.end() ? *admin_it : users.front();
+  if (db_.stats(admin.id).assets != 0) {
     return;
   }
+  // Demo files live in the account's own directories, falling back to the
+  // instance-wide ones for legacy accounts that predate the two-directory model.
+  const std::string media_dir = admin.media_dir.empty() ? config_.originals_dir : admin.media_dir;
+  const std::string data_root = admin.data_dir.empty() ? config_.thumbs_dir : fmt::format("{}/thumbs", admin.data_dir);
   std::error_code error;
-  std::filesystem::create_directories(config_.originals_dir, error);
-  std::filesystem::create_directories(config_.thumbs_dir, error);
+  std::filesystem::create_directories(media_dir, error);
+  std::filesystem::create_directories(data_root, error);
   struct DemoSpec { const char* make; const char* model; const char* city; const char* country; double lat; double lon; };
   const std::array<DemoSpec, 8> specs = {{
       {"Apple", "iPhone 15 Pro", "Zermatt", "Switzerland", 46.0207, 7.7491},
@@ -497,14 +585,14 @@ void App::seed_demo() {
       continue;
     }
     const std::string id = random_uuid();
-    const std::string original = fmt::format("{}/{}.jpg", config_.originals_dir, id);
+    const std::string original = fmt::format("{}/{}.jpg", media_dir, id);
     if (!write_file(original, jpeg).has_value()) {
       continue;
     }
     const DerivedImages derived = derive_images(jpeg, "image/jpeg");
     Asset asset;
     asset.id = id;
-    asset.owner_id = admin->id;
+    asset.owner_id = admin.id;
     asset.original_name = fmt::format("IMG_{:04}.jpg", 1000 + i);
     asset.original_path = original;
     asset.mime_type = "image/jpeg";
@@ -528,8 +616,8 @@ void App::seed_demo() {
     asset.exif.focal_length = 24.0 + static_cast<double>(i % 4) * 12.0;
     asset.exif.exposure_time = i % 2 == 0 ? "1/500" : "1/125";
     if (!derived.thumbnail_jpeg.empty()) {
-      asset.thumbnail_path = fmt::format("{}/{}_thumb.jpg", config_.thumbs_dir, id);
-      asset.preview_path = fmt::format("{}/{}_preview.jpg", config_.thumbs_dir, id);
+      asset.thumbnail_path = fmt::format("{}/{}_thumb.jpg", data_root, id);
+      asset.preview_path = fmt::format("{}/{}_preview.jpg", data_root, id);
       (void)write_file(asset.thumbnail_path, derived.thumbnail_jpeg);
       (void)write_file(asset.preview_path, derived.preview_jpeg);
     }
@@ -547,10 +635,10 @@ void App::seed_demo() {
   for (std::uint32_t i = 0; i < 6 && !created.empty(); i += 1) {
     Asset asset = created[i];
     asset.id = random_uuid();
-    asset.original_path = fmt::format("{}/{}.jpg", config_.originals_dir, asset.id);
+    asset.original_path = fmt::format("{}/{}.jpg", media_dir, asset.id);
     (void)write_file(asset.original_path, render_demo_jpeg(1200, 800, 100 + i));
-    asset.thumbnail_path = fmt::format("{}/{}_thumb.jpg", config_.thumbs_dir, asset.id);
-    asset.preview_path = fmt::format("{}/{}_preview.jpg", config_.thumbs_dir, asset.id);
+    asset.thumbnail_path = fmt::format("{}/{}_thumb.jpg", data_root, asset.id);
+    asset.preview_path = fmt::format("{}/{}_preview.jpg", data_root, asset.id);
     const std::string jpeg = render_demo_jpeg(1200, 800, 100 + i);
     const DerivedImages derived = derive_images(jpeg, "image/jpeg");
     (void)write_file(asset.thumbnail_path, derived.thumbnail_jpeg);
@@ -567,7 +655,7 @@ void App::seed_demo() {
              {"Iceland 2024", {1, 2, 3}}, {"Everyday", {0, 4, 5, 6}}}) {
       Album album;
       album.id = random_uuid();
-      album.owner_id = admin->id;
+      album.owner_id = admin.id;
       album.name = name;
       album.created_at = now;
       album.updated_at = now;
@@ -636,9 +724,8 @@ HttpResponse App::route(const HttpRequest& request) {
     return HttpResponse::json(200, R"({"status":"ok"})");
   }
   if (method == "GET" && path == "/api/server-info") {
-    return HttpResponse::json(200, fmt::format(R"({{"version":"0.1.0","build":"release","instanceName":"{}","oidcEnabled":{},"trashDays":{}}})",
-                                                json_escape(config_.instance_name), config_.oidc.enabled ? "true" : "false",
-                                                config_.trash_retention_days));
+    return HttpResponse::json(200, fmt::format(R"({{"version":"0.1.0","build":"release","instanceName":"{}","trashDays":{}}})",
+                                                json_escape(config_.instance_name), config_.trash_retention_days));
   }
   if (method == "GET" && path == "/api/server-version") {
     return HttpResponse::json(200, R"({"major":0,"minor":1,"patch":0})");
@@ -667,10 +754,20 @@ HttpResponse App::route(const HttpRequest& request) {
       email = form.count("email") != 0 ? form.at("email") : "";
       password = form.count("password") != 0 ? form.at("password") : "";
     }
+    const std::string throttle_key = to_lower(email);
+    if (!login_throttle().allow(throttle_key, now_ms())) {
+      return HttpResponse::json(429, R"({"message":"too many attempts"})");
+    }
     const auto account = db_.user_by_email(email);
-    if (!account.has_value() || !verify_password(password, account->password_hash)) {
+    const bool valid = account.has_value() && verify_password(password, account->password_hash);
+    if (!account.has_value()) {
+      (void)verify_password(password, dummy_password_hash());
+    }
+    if (!valid) {
+      login_throttle().fail(throttle_key, now_ms());
       return HttpResponse::json(401, R"({"message":"incorrect email or password"})");
     }
+    login_throttle().success(throttle_key);
     Session session;
     session.token = random_hex(32);
     session.user_id = account->id;
@@ -704,15 +801,25 @@ HttpResponse App::route(const HttpRequest& request) {
     if (email == form.end() || password == form.end()) {
       return HttpResponse::html(400, login_page(config_, "Email and password are required", "", next));
     }
+    const std::string throttle_key = to_lower(email->second);
+    if (!login_throttle().allow(throttle_key, now_ms())) {
+      return HttpResponse::html(429, login_page(config_, "Too many attempts. Try again later.", email->second, next));
+    }
     const auto user = db_.user_by_email(email->second);
     if (user.has_value() && user->password_pending()) {
-      // created by `hyperpix user create`: choose a password on first login
+      // created by `hyperpix user add`: choose a password on first login
       return redirect_for(request, 
           fmt::format("/auth/welcome?email={}&next={}", url_encode(user->email), url_encode(next)));
     }
-    if (!user.has_value() || !verify_password(password->second, user->password_hash)) {
+    const bool valid = user.has_value() && verify_password(password->second, user->password_hash);
+    if (!user.has_value()) {
+      (void)verify_password(password->second, dummy_password_hash()); // constant-time-ish unknown user
+    }
+    if (!valid) {
+      login_throttle().fail(throttle_key, now_ms());
       return HttpResponse::html(401, login_page(config_, "Incorrect email or password", email->second, next));
     }
+    login_throttle().success(throttle_key);
     Session session;
     session.token = random_hex(32);
     session.user_id = user->id;
@@ -732,12 +839,6 @@ HttpResponse App::route(const HttpRequest& request) {
       db_.delete_session(auth.token);
     }
     return redirect_for(request, "/auth/login", make_cookie(k_session_cookie, "", "/", -1));
-  }
-  if (method == "GET" && path == "/auth/oidc/login") {
-    return HttpResponse::html(501, login_page(config_, "OIDC is not enabled in this build", ""));
-  }
-  if (method == "GET" && path == "/auth/oidc/callback") {
-    return HttpResponse::html(501, login_page(config_, "OIDC callback is not enabled in this build", ""));
   }
   if (method == "GET" && path == "/auth/welcome") {
     const std::string email = request.param("email");
@@ -1176,11 +1277,9 @@ HttpResponse App::route(const HttpRequest& request) {
     return redirect_for(request, "/sharing/links"); // "Sharing" is an alias of "Shared Links"
   }
   if (method == "GET" && path == "/sharing/links") {
-    // Prefer the host the browser actually used (works behind Tailscale/reverse proxies).
+    // Never build public links from the raw Host header (host-header injection,
+    // wrong scheme behind TLS): use the configured base URL.
     std::string base = config_.base_url;
-    if (const auto host = request.header("host"); host.has_value() && !host->empty()) {
-      base = "http://" + std::string{*host};
-    }
     while (!base.empty() && base.back() == '/') base.pop_back();
     const auto links = db_.shares(user.id);
     const auto albums = db_.albums(user.id);
@@ -1341,7 +1440,7 @@ HttpResponse App::route(const HttpRequest& request) {
   }
   if (method == "GET" && path == "/locked") {
     const std::string body = page_head("Locked Folder", "A private area for sensitive photos") +
-                             fmt::format(R"(<div class="empty-state">{}<h2>Locked folder</h2><p>Configure OIDC and an application password to enable the locked folder.</p></div>)", icon("lock", 48));
+                             fmt::format(R"(<div class="empty-state">{}<h2>Locked folder</h2><p>The locked folder is not available in this build.</p></div>)", icon("lock", 48));
     return HttpResponse::html(200, shell_for(*this, db_, user, "locked", "Locked Folder", body, request));
   }
 
@@ -1360,8 +1459,8 @@ HttpResponse App::route(const HttpRequest& request) {
   }
   if (method == "GET" && path == "/settings") {
     std::string body = page_head("Settings", "Account and instance preferences");
-    body += fmt::format(R"(<div class="cards"><div class="card"><h3>Account</h3><p>{} · {}</p><form method="post" action="/settings" hx-post="/settings"><div class="field"><label>Display name</label><input name="name" value="{}"></div><div class="field"><label>New password</label><input type="password" name="password" placeholder="Leave empty to keep current"></div><button class="btn primary" type="submit">Save</button></form></div><div class="card"><h3>Appearance</h3><p>Theme is stored in your browser.</p><button class="btn" type="button" onclick='document.getElementById(&quot;theme-toggle&quot;).click()'>Toggle theme</button></div><div class="card"><h3>Instance</h3><p>{} · {}</p><p>OIDC: {}</p><p>Workers: {}</p></div></div>)",
-                      html_escape(user.email), html_escape(user.name), html_escape(user.name), html_escape(config_.instance_name), config_.base_url, config_.oidc.enabled ? "configured" : "disabled", config_.worker_threads);
+    body += fmt::format(R"(<div class="cards"><div class="card"><h3>Account</h3><p>{} · {}</p><form method="post" action="/settings" hx-post="/settings"><div class="field"><label>Display name</label><input name="name" value="{}"></div><div class="field"><label>New password</label><input type="password" name="password" placeholder="Leave empty to keep current"></div><button class="btn primary" type="submit">Save</button></form></div><div class="card"><h3>Appearance</h3><p>Theme is stored in your browser.</p><button class="btn" type="button" data-theme-toggle>Toggle theme</button></div><div class="card"><h3>Instance</h3><p>{} · {}</p><p>Workers: {}</p></div></div>)",
+                      html_escape(user.email), html_escape(user.name), html_escape(user.name), html_escape(config_.instance_name), config_.base_url, config_.worker_threads);
     return HttpResponse::html(200, shell_for(*this, db_, user, "", "Settings", body, request));
   }
   if (method == "POST" && path == "/settings") {

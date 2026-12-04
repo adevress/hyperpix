@@ -1,12 +1,19 @@
 #include "library.hpp"
 
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
 #include <system_error>
 #include <unordered_set>
+#include <vector>
 
+#include <dojio/dojio.hpp>
 #include <fmt/format.h>
 
 #include "crypto.hpp"
@@ -16,6 +23,128 @@
 namespace hyperpix {
 
 namespace {
+
+/// True when `gid` is one of the process' supplementary groups.
+bool in_supplementary_group(gid_t gid) {
+  const int count = ::getgroups(0, nullptr); // C API boundary
+  if (count <= 0) {
+    return false;
+  }
+  std::vector<gid_t> groups(static_cast<std::size_t>(count));
+  if (::getgroups(count, groups.data()) != count) { // C API boundary
+    return false;
+  }
+  return std::find(groups.begin(), groups.end(), gid) != groups.end();
+}
+
+/// True when the directory mode grants this process read, write and search
+/// access (owner, group or other bits; root always passes).
+bool directory_rights_ok(const struct stat& info) {
+  if (::geteuid() == 0) { // C API boundary
+    return true;
+  }
+  mode_t granted = 0;
+  if (::geteuid() == info.st_uid) {
+    granted = static_cast<mode_t>((info.st_mode >> 6) & 7U);
+  } else if (::getegid() == info.st_gid || in_supplementary_group(info.st_gid)) {
+    granted = static_cast<mode_t>((info.st_mode >> 3) & 7U);
+  } else {
+    granted = static_cast<mode_t>(info.st_mode & 7U);
+  }
+  constexpr mode_t k_read_write_search = 7U;
+  return (granted & k_read_write_search) == k_read_write_search;
+}
+
+/// Validates, through dojio (openat + fstat + close), that `path` is a directory
+/// the process can read, write and search: an account data directory must be
+/// listable and accept new files. Returns the reason it is unusable otherwise.
+VoidResult check_data_directory(const std::string& path) {
+  auto engine = dojio::RingEngine::create(dojio::RingEngineOptions{.entries = 8});
+  if (!engine.has_value()) {
+    return tl::unexpected(fmt::format("cannot inspect {}: {}", path, engine.error().message));
+  }
+  bool done = false;
+  std::string error;
+  bool have_info = false;
+  struct stat info{};
+  (**engine).submit(
+      dojio::open_at(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC),
+      [&](dojio::RingEngine& ring, dojio::Result<dojio::OpenAtResult> opened) {
+        if (!opened.has_value()) {
+          error = fmt::format("{} is not a readable directory: {}", path, dojio::detail::describe(opened.error()));
+          done = true;
+          return;
+        }
+        const dojio::FileDescriptor fd = opened->fd;
+        ring.submit(dojio::fstat(fd), [&, fd](dojio::RingEngine& ring2, dojio::Result<dojio::FstatResult> stat) {
+          if (stat.has_value()) {
+            info = *stat;
+            have_info = true;
+          } else {
+            error = fmt::format("cannot stat {}: {}", path, dojio::detail::describe(stat.error()));
+          }
+          ring2.submit(dojio::close(fd),
+                       [&](dojio::RingEngine&, dojio::Result<dojio::CloseResult>) { done = true; });
+        });
+      });
+  (**engine).process(dojio::RingEngine::ProcessMode::Batch);
+  if (!done) {
+    return tl::unexpected(fmt::format("cannot inspect {}: io_uring did not complete", path));
+  }
+  if (!error.empty()) {
+    return tl::unexpected(std::move(error));
+  }
+  if (!have_info || !S_ISDIR(info.st_mode)) {
+    return tl::unexpected(fmt::format("{} is not a directory", path));
+  }
+  if (!directory_rights_ok(info)) {
+    return tl::unexpected(fmt::format("{} is not usable: read, write and search rights are required", path));
+  }
+  return {};
+}
+
+/// True when `parent` is `child` or an ancestor of it (path component prefix).
+bool path_contains(const std::filesystem::path& parent, const std::filesystem::path& child) {
+  auto p = parent.begin();
+  auto c = child.begin();
+  for (; p != parent.end(); ++p, ++c) {
+    if (c == child.end() || *p != *c) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// Validates the two mandatory account directories: both must exist with
+/// compatible rights (read, write and search) and they must be distinct and
+/// non-overlapping, so the generated thumbnails can never be re-indexed as
+/// media and the two roles stay unambiguous.
+VoidResult check_user_directories(const std::string& media_dir, const std::string& data_dir) {
+  if (media_dir.empty()) {
+    return tl::unexpected("a media directory is required (--mediadir)");
+  }
+  if (data_dir.empty()) {
+    return tl::unexpected("a data directory is required (--datadir)");
+  }
+  if (const auto valid = check_data_directory(media_dir); !valid.has_value()) {
+    return tl::unexpected(fmt::format("media directory: {}", valid.error()));
+  }
+  if (const auto valid = check_data_directory(data_dir); !valid.has_value()) {
+    return tl::unexpected(fmt::format("data directory: {}", valid.error()));
+  }
+  std::error_code error;
+  const auto media = std::filesystem::weakly_canonical(media_dir, error);
+  const auto data = std::filesystem::weakly_canonical(data_dir, error);
+  if (error) {
+    return tl::unexpected(fmt::format("cannot resolve {} and {}: {}", media_dir, data_dir, error.message()));
+  }
+  if (path_contains(media, data) || path_contains(data, media)) {
+    return tl::unexpected(fmt::format(
+        "the media directory ({}) and the data directory ({}) must be different and not nested inside each other",
+        media_dir, data_dir));
+  }
+  return {};
+}
 
 std::int64_t parse_exif_time(std::string_view value) {
   if (value.size() < 19) {
@@ -55,13 +184,23 @@ std::string unique_target(const std::string& dir, std::string_view filename) {
   return fmt::format("{}/{}-{}{}", dir, stem, random_hex(4), ext);
 }
 
-/// Writes the derived thumbnail/preview for an asset (into the cache folder).
-void write_derived(const Config& config, Asset& asset, const DerivedImages& derived) {
+/// Root of the derived images (thumbnails, previews) of an account: its
+/// `data_dir` when set, else the instance-wide cache directory.
+std::string derived_root(const Config& config, const std::string& data_dir) {
+  return data_dir.empty() ? config.thumbs_dir : fmt::format("{}/thumbs", data_dir);
+}
+
+/// Writes the derived thumbnail/preview for an asset into the account's data
+/// directory (its internal content), or the instance cache for legacy accounts.
+void write_derived(const Config& config, const std::string& data_dir, Asset& asset, const DerivedImages& derived) {
   if (derived.thumbnail_jpeg.empty()) {
     return;
   }
-  asset.thumbnail_path = fmt::format("{}/{}_thumb.jpg", config.thumbs_dir, asset.id);
-  asset.preview_path = fmt::format("{}/{}_preview.jpg", config.thumbs_dir, asset.id);
+  const std::string root = derived_root(config, data_dir);
+  std::error_code ignored;
+  std::filesystem::create_directories(root, ignored);
+  asset.thumbnail_path = fmt::format("{}/{}_thumb.jpg", root, asset.id);
+  asset.preview_path = fmt::format("{}/{}_preview.jpg", root, asset.id);
   if (!write_file(asset.thumbnail_path, derived.thumbnail_jpeg).has_value() ||
       !write_file(asset.preview_path, derived.preview_jpeg).has_value()) {
     asset.thumbnail_path.clear();
@@ -69,10 +208,11 @@ void write_derived(const Config& config, Asset& asset, const DerivedImages& deri
   }
 }
 
-/// Fills the common asset fields from raw bytes and the source path.
+/// Fills the common asset fields from raw bytes and the source path. `data_dir`
+/// is the account's internal directory, where derived images are written.
 Asset build_asset(const Config& config, Database& db, const std::string& owner_id, const std::string& path,
                   const std::string& filename, std::string_view bytes, std::string_view mime,
-                  std::int64_t fallback_taken) {
+                  std::int64_t fallback_taken, const std::string& data_dir) {
   const DerivedImages derived = derive_images(bytes, mime);
   Asset asset;
   asset.id = random_uuid();
@@ -94,7 +234,7 @@ Asset build_asset(const Config& config, Database& db, const std::string& owner_i
       asset.taken_at = parsed;
     }
   }
-  write_derived(config, asset, derived);
+  write_derived(config, data_dir, asset, derived);
   (void)db;
   return asset;
 }
@@ -104,8 +244,9 @@ bool is_media(std::string_view mime) { return starts_with(mime, "image/") || sta
 } // namespace
 
 Result<StoredAsset> store_asset_bytes(const Config& config, Database& db, const std::string& owner_id,
-                                      const std::string& library_dir, const std::string& filename,
-                                      std::string_view bytes, std::string_view mime_type, std::int64_t fallback_taken) {
+                                      const std::string& media_dir, const std::string& data_dir,
+                                      const std::string& filename, std::string_view bytes,
+                                      std::string_view mime_type, std::int64_t fallback_taken) {
   if (bytes.empty()) {
     return tl::unexpected("empty file");
   }
@@ -114,10 +255,9 @@ Result<StoredAsset> store_asset_bytes(const Config& config, Database& db, const 
       existing.has_value() && !existing->trashed()) {
     return StoredAsset{.asset = *existing, .duplicate = true};
   }
-  const std::string dir = library_dir.empty() ? config.originals_dir : library_dir;
+  const std::string dir = media_dir.empty() ? config.originals_dir : media_dir;
   std::error_code ignored;
   std::filesystem::create_directories(dir, ignored);
-  std::filesystem::create_directories(config.thumbs_dir, ignored);
 
   std::string ext = file_extension(filename);
   if (ext.empty()) {
@@ -135,7 +275,7 @@ Result<StoredAsset> store_asset_bytes(const Config& config, Database& db, const 
   if (!write_file(target, bytes).has_value()) {
     return tl::unexpected(fmt::format("cannot write {}", target));
   }
-  Asset asset = build_asset(config, db, owner_id, target, base_name(target), bytes, mime_type, fallback_taken);
+  Asset asset = build_asset(config, db, owner_id, target, base_name(target), bytes, mime_type, fallback_taken, data_dir);
   if (const auto saved = db.put_asset(asset); !saved.has_value()) {
     return tl::unexpected(saved.error());
   }
@@ -154,9 +294,6 @@ Result<std::uint64_t> sync_directory(const Config& config, Database& db, const U
   for (const auto& asset : db.all_assets(user.id)) {
     indexed.insert(asset.original_path);
   }
-  std::error_code ignored;
-  std::filesystem::create_directories(config.thumbs_dir, ignored);
-
   std::uint64_t added = 0;
   for (const auto& entry : std::filesystem::recursive_directory_iterator(dir, error)) {
     if (error) {
@@ -186,7 +323,8 @@ Result<std::uint64_t> sync_directory(const Config& config, Database& db, const U
     if (const auto write_time = std::filesystem::last_write_time(entry.path(), error); !error) {
       mtime = std::chrono::duration_cast<std::chrono::milliseconds>(write_time.time_since_epoch()).count();
     }
-    Asset asset = build_asset(config, db, user.id, path, entry.path().filename().string(), *content, mime, mtime);
+    Asset asset =
+        build_asset(config, db, user.id, path, entry.path().filename().string(), *content, mime, mtime, user.data_dir);
     if (db.put_asset(asset).has_value()) {
       indexed.insert(path);
       added += 1;
@@ -196,30 +334,26 @@ Result<std::uint64_t> sync_directory(const Config& config, Database& db, const U
 }
 
 Result<std::uint64_t> sync_library(const Config& config, Database& db, const User& user) {
-  if (user.library_dir.empty()) {
+  if (user.media_dir.empty()) {
     return 0;
   }
-  return sync_directory(config, db, user, user.library_dir);
+  return sync_directory(config, db, user, user.media_dir);
 }
 
 Result<std::uint64_t> import_directory(const Config& config, Database& db, const User& user, const std::string& dir) {
   return sync_directory(config, db, user, dir);
 }
 
-Result<User> create_user(const Config& config, Database& db, std::string_view email, std::string_view folder,
-                         bool admin) {
+Result<User> create_user(const Config& config, Database& db, std::string_view email, std::string_view media_dir,
+                         std::string_view data_dir, bool admin) {
   if (!is_valid_email(email)) {
     return tl::unexpected(fmt::format("'{}' is not a valid email address", email));
   }
   if (db.user_by_email(email).has_value()) {
     return tl::unexpected(fmt::format("user {} already exists", email));
   }
-  if (folder.empty()) {
-    return tl::unexpected("a collection folder is required (--folder)");
-  }
-  std::error_code error;
-  if (!std::filesystem::exists(folder, error) || !std::filesystem::is_directory(folder, error)) {
-    return tl::unexpected(fmt::format("{} is not a directory", folder));
+  if (const auto valid = check_user_directories(std::string{media_dir}, std::string{data_dir}); !valid.has_value()) {
+    return tl::unexpected(valid.error());
   }
   User user;
   user.id = random_uuid();
@@ -231,7 +365,8 @@ Result<User> create_user(const Config& config, Database& db, std::string_view em
     user.set_flag(k_user_admin, true);
   }
   user.created_at = now_ms();
-  user.library_dir = std::string{folder};
+  user.media_dir = std::string{media_dir};
+  user.data_dir = std::string{data_dir};
   if (const auto stored = db.put_user(user); !stored.has_value()) {
     return tl::unexpected(stored.error());
   }
@@ -241,25 +376,23 @@ Result<User> create_user(const Config& config, Database& db, std::string_view em
   return user;
 }
 
-Result<User> modify_user(const Config& config, Database& db, std::string_view email, std::string_view folder) {
+Result<User> modify_user(const Config& config, Database& db, std::string_view email, std::string_view media_dir,
+                        std::string_view data_dir) {
   auto user = db.user_by_email(email);
   if (!user.has_value()) {
     return tl::unexpected(fmt::format("user {} not found", email));
   }
-  if (folder.empty()) {
-    return tl::unexpected("a collection folder is required (--folder)");
+  if (const auto valid = check_user_directories(std::string{media_dir}, std::string{data_dir}); !valid.has_value()) {
+    return tl::unexpected(valid.error());
   }
-  std::error_code error;
-  if (!std::filesystem::exists(folder, error) || !std::filesystem::is_directory(folder, error)) {
-    return tl::unexpected(fmt::format("{} is not a directory", folder));
-  }
-  const bool folder_changed = folder != user->library_dir;
-  user->library_dir = std::string{folder};
+  const bool media_changed = media_dir != user->media_dir;
+  user->media_dir = std::string{media_dir};
+  user->data_dir = std::string{data_dir};
   user->name = user->email; // account names are email addresses
   if (const auto stored = db.put_user(*user); !stored.has_value()) {
     return tl::unexpected(stored.error());
   }
-  if (folder_changed) {
+  if (media_changed) {
     if (const auto indexed = sync_library(config, db, *user); !indexed.has_value()) {
       return tl::unexpected(indexed.error());
     }

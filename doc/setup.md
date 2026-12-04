@@ -1,0 +1,177 @@
+# Hyperpix — setup and configuration reference
+
+Hyperpix is a single binary. It is configured by **command-line options** plus a
+small set of **`HYPERPIX_*` environment variables** read once at startup
+(`src/config.cpp`). There is no configuration file.
+
+- [Build and run](#build-and-run)
+- [Command-line options](#command-line-options)
+- [Environment variables](#environment-variables)
+- [Directories and permissions](#directories-and-permissions)
+- [First start](#first-start)
+- [Full example](#full-example)
+
+## Build and run
+
+```sh
+nix-shell --run 'cmake -G Ninja -B build-agent . && ninja -C build-agent'
+./build-agent/hyperpix --db /var/lib/hyperpix/db serve --listen 0.0.0.0:2283
+```
+
+Requirements: Linux with **io_uring** (used by dojio for I/O and by the
+`--mediadir` / `--datadir` validation), RocksDB, OpenSSL, zlib, libwebp,
+libexif, fmt and a C++20 toolchain. The `shell.nix` in the repository root provides all of them.
+
+## Command-line options
+
+`--db PATH` is **mandatory for every command**; it selects the RocksDB database
+directory (see [schema.md](schema.md)). Options may appear before or after the
+sub-command.
+
+```
+usage: hyperpix --db PATH <command> [options]
+
+global options:
+  --db PATH                 database directory (required)
+
+commands:
+  serve                     run the HTTP server
+      --listen HOST:PORT    listen address (repeatable, e.g. 0.0.0.0:80)
+  user add                  create an account
+      --email EMAIL         account email; also the user name (required)
+      --mediadir DIR        photos and media directory, indexed in place (required)
+      --datadir DIR         internal content directory, e.g. thumbnails (required)
+      --admin               grant administrator rights
+  user modify               change the media and data directories
+      --email EMAIL         account email (required)
+      --mediadir DIR        new media directory, indexed in place (required)
+      --datadir DIR         new internal content directory (required)
+  user delete --email EMAIL delete an account (pictures are kept on disk)
+  user reset --email EMAIL  clear the password so it is chosen on next login
+  user list                 list accounts
+```
+
+| Option | Applies to | Required | Meaning |
+| --- | --- | --- | --- |
+| `--db PATH` | every command | **yes** | RocksDB database directory. Created if missing. |
+| `--listen HOST:PORT` | `serve` | no | Listen address; repeatable. Defaults to `0.0.0.0:2283` when omitted. `HOST` may be empty (`:8080`) and the `PORT` may be given alone. |
+| `--email EMAIL` | `user add/modify/delete/reset` | yes | Account email; it is also the account name. |
+| `--mediadir DIR` | `user add/modify` | yes | The account's **media directory**: all its photos and videos. Indexed in place. Validated as described below. |
+| `--datadir DIR` | `user add/modify` | yes | The account's **data directory**: Hyperpix-internal content (thumbnails, previews, ...). Must be a different, non-overlapping directory from `--mediadir`. Validated as described below. |
+| `--admin` | `user add` | no | Grants administrator rights (access to `/admin`). Without it the account is a regular user. |
+| `-h`, `--help` | — | no | Print usage and exit 0. |
+
+`user create` is accepted as an alias of `user add`.
+
+Exit codes: `0` success, `1` runtime error (database, validation), `2` command
+line parsing error.
+
+## Environment variables
+
+All are optional; the defaults below are the built-in ones. Unset or empty
+strings fall back to the default. Booleans accept `1`, `true`, `yes` or `on`
+(anything else is false). Integers that fail to parse fall back to the default.
+
+### Storage
+
+| Variable | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `HYPERPIX_DATA_DIR` | path | `./data` | Base data directory. |
+| `HYPERPIX_ORIGINALS_DIR` | path | `<data>/originals` | Fallback storage for uploaded originals of legacy accounts that have no `media_dir`. |
+| `HYPERPIX_THUMBS_DIR` | path | `<data>/thumbs` | Fallback thumbnail / preview cache for legacy accounts that have no `data_dir`. |
+
+### Runtime
+
+| Variable | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `HYPERPIX_WORKER_THREADS` | integer | `4` | Worker-pool size for blocking work (RocksDB, disk, EXIF, thumbnails). Clamped to ≥ 1. |
+| `HYPERPIX_SESSION_TTL` | integer (s) | `2592000` (30 days) | Session lifetime. |
+| `HYPERPIX_MAX_UPLOAD` | integer (bytes) | `536870912` (512 MiB) | Maximum accepted upload size. |
+| `HYPERPIX_TRASH_DAYS` | integer | `30` | Trash retention before permanent purge. |
+
+### Instance
+
+| Variable | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `HYPERPIX_INSTANCE_NAME` | string | `Hyperpix` | Instance display name. |
+| `HYPERPIX_BASE_URL` | URL | `http://localhost:2283` | Public base URL, used to build share links. Never derived from the `Host` header. |
+| `HYPERPIX_SEED_DEMO` | boolean | `true` | Seed a demo library on first boot. Only seeds into an **existing** account; it never creates one. |
+| `HYPERPIX_REGISTRATION` | boolean | `false` | Allow self-registration. |
+| `HYPERPIX_MAP_TILE_URL` | URL template | `https://tile.openstreetmap.org/{z}/{x}/{y}.png` | Map tile URL with `{z}`/`{x}`/`{y}` placeholders. |
+| `HYPERPIX_MAP_ATTRIBUTION` | HTML | `&copy; OpenStreetMap contributors` | Map attribution text. |
+
+The listen host and port are **not** environment variables: they are the
+`--listen` option, defaulting to `0.0.0.0:2283`.
+
+Removed variables (no longer read): `HYPERPIX_DB_PATH` (use `--db`),
+`HYPERPIX_HOST`, `HYPERPIX_PORT`, `HYPERPIX_ADMIN_EMAIL`,
+`HYPERPIX_ADMIN_PASSWORD`, `HYPERPIX_ADMIN_NAME`, and all `HYPERPIX_OIDC_*`.
+
+## Directories and permissions
+
+- `--db PATH` — the RocksDB directory. Created automatically; must be writable
+  by the process. Back it up by copying the whole directory (or with a RocksDB
+  checkpoint) while the server is stopped.
+Each account owns **two** directories, both mandatory and both created by the
+operator before `user add`:
+
+- `--mediadir DIR` — the account's photos and videos. Existing media is
+  indexed in place (recursively) and new uploads are written here.
+- `--datadir DIR` — Hyperpix-internal content for the account. Derived images
+  are written to `<datadir>/thumbs/<asset-id>_{thumb,preview}.jpg`; the
+  directory is reserved for internal content, not for user media.
+
+Both directories must:
+
+1. already exist and be directories the process can **read, write and search**
+   (mode `rwx` for the effective user/group), checked with dojio
+   (`openat` + `fstat`); a failure reads e.g.
+   `media directory: … is not a usable directory: read, write and search rights are required`;
+2. be **different and non-overlapping** — neither may be the other or contain
+   it (canonical paths are compared). This keeps the generated thumbnails from
+   ever being re-indexed as media.
+
+The instance-wide `HYPERPIX_ORIGINALS_DIR` and `HYPERPIX_THUMBS_DIR` are only
+fallbacks for legacy accounts whose `media_dir` / `data_dir` are empty; new
+accounts always use their own two directories.
+
+Deleting an account never deletes picture files; see the README.
+
+## First start
+
+Hyperpix ships **no account and no administrator**. Create the first
+administrator before (or after) starting the server:
+
+```sh
+mkdir -p /srv/pics /srv/hyperpix-data/admin
+./build-agent/hyperpix --db /var/lib/hyperpix/db user add \
+    --email admin@example.com --mediadir /srv/pics --datadir /srv/hyperpix-data/admin --admin
+```
+
+Every new account starts with a pending password: the user chooses one on the
+welcome page at the first login (`/auth/login` → `/auth/welcome`). An operator
+can re-arm that flow with `user reset --email …`.
+
+## Full example
+
+```sh
+# directories: media (photos) and per-account internal data
+mkdir -p /srv/hyperpix/data /srv/pics /srv/hyperpix-data/admin /srv/alice /srv/hyperpix-data/alice
+
+# first administrator (media in /srv/pics, internal data in /srv/hyperpix-data/admin)
+./build-agent/hyperpix --db /srv/hyperpix/data/db user add \
+    --email admin@example.com --mediadir /srv/pics --datadir /srv/hyperpix-data/admin --admin
+
+# a regular user with their own media and data directories
+./build-agent/hyperpix --db /srv/hyperpix/data/db user add \
+    --email alice@example.com --mediadir /srv/alice --datadir /srv/hyperpix-data/alice
+
+# list accounts
+./build-agent/hyperpix --db /srv/hyperpix/data/db user list
+
+# run the server on port 8080 with two workers
+HYPERPIX_DATA_DIR=/srv/hyperpix/data \
+HYPERPIX_WORKER_THREADS=2 \
+HYPERPIX_BASE_URL=https://photos.example.com \
+./build-agent/hyperpix --db /srv/hyperpix/data/db serve --listen 0.0.0.0:8080
+```

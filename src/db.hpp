@@ -15,7 +15,6 @@
 #include <rocksdb/options.h>
 #include <rocksdb/write_batch.h>
 
-#include "config.hpp"
 #include "models.hpp"
 #include "util.hpp"
 
@@ -47,7 +46,6 @@ public:
   [[nodiscard]] std::optional<User> user(std::string_view id);
   [[nodiscard]] std::optional<User> user_by_email(std::string_view email);
   [[nodiscard]] std::vector<User> users();
-  [[nodiscard]] std::optional<User> ensure_admin(const Config& config);
   /// Removes the user's sessions, albums and shared links and the user record
   /// itself. Owned assets must be removed by the caller (which also unlinks the
   /// files) beforehand.

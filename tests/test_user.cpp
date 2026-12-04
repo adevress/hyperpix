@@ -2,6 +2,8 @@
 #include <doctest/doctest.h>
 
 #include <filesystem>
+#include <string>
+#include <unistd.h>
 
 #include "crypto.hpp"
 #include "file_io.hpp"
@@ -17,85 +19,115 @@ void write_demo_jpeg(const std::string& path, std::uint32_t seed) {
   (void)hyperpix::write_file(path, hyperpix::render_demo_jpeg(24, 24, seed));
 }
 
+/// A media directory and a distinct data directory, both created under base.
+struct Dirs {
+  std::string media;
+  std::string data;
+};
+
+Dirs make_dirs(const std::string& base, const std::string& name) {
+  Dirs dirs{base + "/" + name + "-media", base + "/" + name + "-data"};
+  std::filesystem::create_directories(dirs.media);
+  std::filesystem::create_directories(dirs.data);
+  return dirs;
+}
+
 } // namespace
 
-TEST_CASE("user: a folder is indexed in place; deletion keeps every file") {
+TEST_CASE("user: the media directory is indexed in place; deletion keeps every file") {
   hyperpix::test::TempDir dir;
   const auto config = hyperpix::test::config_for(dir);
   auto db = hyperpix::test::open_db(config);
+  const Dirs dirs = make_dirs(dir.path, "alice");
 
-  const std::string folder = dir.path + "/incoming";
-  std::filesystem::create_directories(folder);
-  write_demo_jpeg(folder + "/a.jpg", 1);
-  write_demo_jpeg(folder + "/b.jpg", 2);
-  (void)hyperpix::write_file(folder + "/notes.txt", "not a picture\n");
+  write_demo_jpeg(dirs.media + "/a.jpg", 1);
+  write_demo_jpeg(dirs.media + "/b.jpg", 2);
+  (void)hyperpix::write_file(dirs.media + "/notes.txt", "not a picture\n");
 
-  const auto created = hyperpix::create_user(config, *db, "alice@test.local", folder, false);
+  const auto created = hyperpix::create_user(config, *db, "alice@test.local", dirs.media, dirs.data, false);
   REQUIRE(created.has_value());
   CHECK(created->password_pending());
   CHECK(created->name == "alice@test.local"); // names are email addresses
-  CHECK(created->library_dir == folder);
+  CHECK(created->media_dir == dirs.media);
+  CHECK(created->data_dir == dirs.data);
   CHECK(db->stats(created->id).assets == 2); // the .txt file is ignored
   for (const auto& asset : db->all_assets(created->id)) {
-    CHECK(asset.original_path.rfind(folder, 0) == 0); // indexed in place, not copied
+    CHECK(asset.original_path.rfind(dirs.media, 0) == 0); // indexed in place, not copied
+    // thumbnails and previews live in the account's data directory
+    CHECK(asset.thumbnail_path.rfind(dirs.data + "/thumbs", 0) == 0);
+    CHECK(asset.preview_path.rfind(dirs.data + "/thumbs", 0) == 0);
+    CHECK(std::filesystem::exists(asset.thumbnail_path));
   }
 
-  // An upload for a user without its own folder goes to the managed directory.
-  const std::string managed_jpeg = hyperpix::render_demo_jpeg(20, 20, 7);
-  const auto managed = hyperpix::store_asset_bytes(config, *db, created->id, "", "upload.jpg", managed_jpeg);
-  REQUIRE(managed.has_value());
-  CHECK(managed->asset.original_path.rfind(config.originals_dir, 0) == 0);
+  // An upload is written into the account's media directory.
+  const std::string jpeg = hyperpix::render_demo_jpeg(20, 20, 7);
+  const auto upload = hyperpix::store_asset_bytes(config, *db, created->id, created->media_dir, created->data_dir,
+                                                  "upload.jpg", jpeg);
+  REQUIRE(upload.has_value());
+  CHECK(upload->asset.original_path.rfind(dirs.media, 0) == 0);
   CHECK(db->stats(created->id).assets == 3);
 
-  const auto again = hyperpix::import_directory(config, *db, *created, folder);
+  // Legacy fallback: no account directories means the instance-wide ones.
+  const std::string other_jpeg = hyperpix::render_demo_jpeg(20, 20, 8);
+  const auto managed = hyperpix::store_asset_bytes(config, *db, created->id, "", "", "managed.jpg", other_jpeg);
+  REQUIRE(managed.has_value());
+  CHECK(managed->asset.original_path.rfind(config.originals_dir, 0) == 0);
+
+  const auto again = hyperpix::import_directory(config, *db, *created, dirs.media);
   REQUIRE(again.has_value());
   CHECK(*again == 0); // already indexed
 
   const auto removed = hyperpix::delete_user(config, *db, "alice@test.local");
   REQUIRE(removed.has_value());
-  CHECK(*removed == 3);
+  CHECK(*removed == 4);
   CHECK_FALSE(db->user_by_email("alice@test.local").has_value());
   CHECK(db->stats(created->id).assets == 0);
   // no file is ever deleted
-  CHECK(std::filesystem::exists(folder + "/a.jpg"));
-  CHECK(std::filesystem::exists(folder + "/b.jpg"));
-  CHECK(std::filesystem::exists(folder + "/notes.txt"));
-  CHECK(std::filesystem::exists(managed->asset.original_path));
+  CHECK(std::filesystem::exists(dirs.media + "/a.jpg"));
+  CHECK(std::filesystem::exists(dirs.media + "/b.jpg"));
+  CHECK(std::filesystem::exists(dirs.media + "/notes.txt"));
+  CHECK(std::filesystem::exists(upload->asset.original_path));
 }
 
-TEST_CASE("user: the collection folder can be changed with modify") {
+TEST_CASE("user: the media and data directories can be changed with modify") {
   hyperpix::test::TempDir dir;
   const auto config = hyperpix::test::config_for(dir);
   auto db = hyperpix::test::open_db(config);
+  const Dirs first = make_dirs(dir.path, "first");
+  const Dirs second = make_dirs(dir.path, "second");
+  write_demo_jpeg(first.media + "/a.jpg", 11);
+  write_demo_jpeg(second.media + "/b.jpg", 12);
+  write_demo_jpeg(second.media + "/c.jpg", 13);
 
-  const std::string first = dir.path + "/first";
-  const std::string second = dir.path + "/second";
-  std::filesystem::create_directories(first);
-  std::filesystem::create_directories(second);
-  write_demo_jpeg(first + "/a.jpg", 11);
-  write_demo_jpeg(second + "/b.jpg", 12);
-  write_demo_jpeg(second + "/c.jpg", 13);
-
-  const auto created = hyperpix::create_user(config, *db, "dave@test.local", first, false);
+  const auto created = hyperpix::create_user(config, *db, "dave@test.local", first.media, first.data, false);
   REQUIRE(created.has_value());
   CHECK(db->stats(created->id).assets == 1);
 
-  const auto moved = hyperpix::modify_user(config, *db, "dave@test.local", second);
+  // Same data directory, new media directory: the media directory is re-indexed.
+  const auto moved = hyperpix::modify_user(config, *db, "dave@test.local", second.media, first.data);
   REQUIRE(moved.has_value());
-  CHECK(moved->library_dir == second);
+  CHECK(moved->media_dir == second.media);
+  CHECK(moved->data_dir == first.data);
   CHECK(moved->name == "dave@test.local");
   CHECK(db->stats(created->id).assets == 3); // the second folder is indexed on top of the first
   CHECK(*hyperpix::sync_library(config, *db, *moved) == 0);
 
-  CHECK_FALSE(hyperpix::modify_user(config, *db, "dave@test.local", "/does/not/exist").has_value());
-  CHECK_FALSE(hyperpix::modify_user(config, *db, "ghost@test.local", second).has_value());
+  // Moving the data directory is persisted without re-indexing.
+  const auto relocated = hyperpix::modify_user(config, *db, "dave@test.local", second.media, second.data);
+  REQUIRE(relocated.has_value());
+  CHECK(relocated->data_dir == second.data);
+  CHECK(db->stats(created->id).assets == 3);
+
+  CHECK_FALSE(hyperpix::modify_user(config, *db, "dave@test.local", "/does/not/exist", second.data).has_value());
+  CHECK_FALSE(hyperpix::modify_user(config, *db, "ghost@test.local", second.media, second.data).has_value());
 }
 
 TEST_CASE("user: reset clears the password and re-arms first-login setup") {
   hyperpix::test::TempDir dir;
   const auto config = hyperpix::test::config_for(dir);
   auto db = hyperpix::test::open_db(config);
-  (void)hyperpix::create_user(config, *db, "carol@test.local", dir.path, false);
+  const Dirs dirs = make_dirs(dir.path, "carol");
+  (void)hyperpix::create_user(config, *db, "carol@test.local", dirs.media, dirs.data, false);
   {
     User user = *db->user_by_email("carol@test.local");
     user.password_hash = hyperpix::hash_password("secret");
@@ -109,20 +141,69 @@ TEST_CASE("user: reset clears the password and re-arms first-login setup") {
   CHECK_FALSE(hyperpix::reset_user_password(*db, "ghost@test.local").has_value());
 }
 
-TEST_CASE("user: email and folder are mandatory and validated") {
+TEST_CASE("user: no account, and no administrator, exists by default") {
   hyperpix::test::TempDir dir;
   const auto config = hyperpix::test::config_for(dir);
   auto db = hyperpix::test::open_db(config);
-  const std::string folder = dir.path + "/pics";
-  std::filesystem::create_directories(folder);
+  CHECK(db->users().empty()); // booting hyperpix creates nothing
 
-  REQUIRE(hyperpix::create_user(config, *db, "bob@test.local", folder, false).has_value());
-  CHECK_FALSE(hyperpix::create_user(config, *db, "bob@test.local", folder, false).has_value()); // duplicate
-  CHECK_FALSE(hyperpix::create_user(config, *db, "not-an-email", folder, false).has_value());   // bad email
-  CHECK_FALSE(hyperpix::create_user(config, *db, "a@b", folder, false).has_value());           // no dotted domain
-  CHECK_FALSE(hyperpix::create_user(config, *db, "x@test.local", "", false).has_value());      // folder required
-  CHECK_FALSE(hyperpix::create_user(config, *db, "y@test.local", "/no/such/dir", false).has_value());
+  // Administrators only exist when explicitly requested with --admin.
+  const Dirs dirs = make_dirs(dir.path, "root");
+  const auto plain = hyperpix::create_user(config, *db, "user@test.local", dirs.media, dirs.data, false);
+  REQUIRE(plain.has_value());
+  CHECK_FALSE(plain->is_admin());
+  const auto root = hyperpix::create_user(config, *db, "root@test.local", dirs.media, dirs.data, true);
+  REQUIRE(root.has_value());
+  CHECK(root->is_admin());
+  CHECK(root->password_pending()); // still chooses a password on first login
+  CHECK(root->password_hash.empty());
+}
+
+TEST_CASE("user: email, media directory and data directory are mandatory and validated") {
+  hyperpix::test::TempDir dir;
+  const auto config = hyperpix::test::config_for(dir);
+  auto db = hyperpix::test::open_db(config);
+  const Dirs dirs = make_dirs(dir.path, "bob");
+
+  REQUIRE(hyperpix::create_user(config, *db, "bob@test.local", dirs.media, dirs.data, false).has_value());
+  CHECK_FALSE(
+      hyperpix::create_user(config, *db, "bob@test.local", dirs.media, dirs.data, false).has_value()); // duplicate
+  CHECK_FALSE(hyperpix::create_user(config, *db, "not-an-email", dirs.media, dirs.data, false).has_value()); // bad email
+  CHECK_FALSE(hyperpix::create_user(config, *db, "a@b", dirs.media, dirs.data, false).has_value()); // no dotted domain
+  CHECK_FALSE(hyperpix::create_user(config, *db, "x@test.local", "", dirs.data, false).has_value()); // mediadir required
+  CHECK_FALSE(hyperpix::create_user(config, *db, "x@test.local", dirs.media, "", false).has_value()); // datadir required
+  CHECK_FALSE(hyperpix::create_user(config, *db, "y@test.local", "/no/such/dir", dirs.data, false).has_value());
+  CHECK_FALSE(hyperpix::create_user(config, *db, "y@test.local", dirs.media, "/no/such/dir", false).has_value());
   CHECK_FALSE(hyperpix::delete_user(config, *db, "ghost@test.local").has_value());
+}
+
+TEST_CASE("user: the directories are inspected with dojio (existence, rights, distinctness)") {
+  hyperpix::test::TempDir dir;
+  const auto config = hyperpix::test::config_for(dir);
+  auto db = hyperpix::test::open_db(config);
+  const Dirs dirs = make_dirs(dir.path, "ok");
+
+  // A regular file is not a directory.
+  const std::string file = dir.path + "/a-file";
+  REQUIRE(hyperpix::write_file(file, "not a directory\n").has_value());
+  CHECK_FALSE(hyperpix::create_user(config, *db, "a@test.local", file, dirs.data, false).has_value());
+  CHECK_FALSE(hyperpix::create_user(config, *db, "a@test.local", dirs.media, file, false).has_value());
+
+  // The two directories must be different and must not be nested.
+  CHECK_FALSE(hyperpix::create_user(config, *db, "same@test.local", dirs.media, dirs.media, false).has_value());
+  const std::string nested = dirs.media + "/inner";
+  std::filesystem::create_directories(nested);
+  CHECK_FALSE(hyperpix::create_user(config, *db, "nested@test.local", dirs.media, nested, false).has_value());
+  CHECK_FALSE(hyperpix::create_user(config, *db, "nested@test.local", nested, dirs.media, false).has_value());
+
+  // A directory without write (and search) rights cannot be used.
+  if (::geteuid() != 0) { // root bypasses the mode bits
+    const std::string locked = dir.path + "/locked";
+    std::filesystem::create_directories(locked);
+    std::filesystem::permissions(locked, std::filesystem::perms::owner_read);
+    CHECK_FALSE(hyperpix::create_user(config, *db, "b@test.local", locked, dirs.data, false).has_value());
+    CHECK_FALSE(hyperpix::create_user(config, *db, "b@test.local", dirs.media, locked, false).has_value());
+  }
 }
 
 TEST_CASE("user: legacy display names are normalized to the email") {

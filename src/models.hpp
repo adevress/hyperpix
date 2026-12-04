@@ -51,8 +51,11 @@ struct User {
   std::uint8_t flags = 0;
   std::int64_t created_at = 0;
   std::string storage_label = "Local";
-  /// Folder that was imported when the account was created (empty if none).
-  std::string library_dir;
+  /// Directory holding the account's photos and media (its collection).
+  std::string media_dir;
+  /// Directory holding Hyperpix-internal content for the account (thumbnails,
+  /// previews, ...). Must be a different directory from `media_dir`.
+  std::string data_dir;
 
   [[nodiscard]] bool is_admin() const { return (flags & (1U << k_user_admin)) != 0; }
   [[nodiscard]] bool password_pending() const { return (flags & (1U << k_user_password_pending)) != 0; }

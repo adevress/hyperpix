@@ -34,7 +34,7 @@ hyperpix::Result<hyperpix::CliOptions> run_cli(std::vector<std::string> args) {
 
 } // namespace
 
-TEST_CASE("cli: serve accepts repeated --listen and --db") {
+TEST_CASE("cli: serve accepts repeated --listen and a mandatory --db") {
   const auto cli = run_cli({"hyperpix", "serve", "--listen", "0.0.0.0:80", "--listen", "127.0.0.1:8080", "--db",
                             "/var/lib/hyperpix"});
   REQUIRE(cli.has_value());
@@ -43,31 +43,52 @@ TEST_CASE("cli: serve accepts repeated --listen and --db") {
   CHECK(cli->listens[0] == "0.0.0.0:80");
   CHECK(cli->listens[1] == "127.0.0.1:8080");
   CHECK(cli->db_path == "/var/lib/hyperpix");
+  // --db is mandatory for every command.
+  CHECK_FALSE(run_cli({"hyperpix", "serve"}).has_value());
+  CHECK_FALSE(run_cli({"hyperpix", "user", "list"}).has_value());
 }
 
-TEST_CASE("cli: user create/delete/list and validation") {
-  const auto create = run_cli({"hyperpix", "user", "create", "--email", "a@b.c", "--folder", "/pics"});
+TEST_CASE("cli: user add/delete/list and validation") {
+  const auto create = run_cli({"hyperpix", "user", "add", "--db", "/db", "--email", "a@b.c", "--mediadir",
+                               "/pics", "--datadir", "/var"});
   REQUIRE(create.has_value());
   CHECK(create->command == hyperpix::Command::UserCreate);
   CHECK(create->email == "a@b.c");
-  CHECK(create->folder == "/pics");
-  CHECK(run_cli({"hyperpix", "user", "create", "--email", "a@b.c", "--folder", "/pics", "--admin"})->admin);
+  CHECK(create->media_dir == "/pics");
+  CHECK(create->data_dir == "/var");
+  CHECK_FALSE(create->admin); // accounts are plain users unless --admin is given
+  CHECK(run_cli({"hyperpix", "user", "add", "--db", "/db", "--email", "a@b.c", "--mediadir", "/pics",
+                 "--datadir", "/var", "--admin"})
+            ->admin);
+  // `create` stays accepted as an alias of `add`.
+  CHECK(run_cli({"hyperpix", "user", "create", "--db", "/db", "--email", "a@b.c", "--mediadir", "/pics",
+                 "--datadir", "/var"})
+            ->command == hyperpix::Command::UserCreate);
 
-  CHECK_FALSE(run_cli({"hyperpix", "user", "create"}).has_value());         // email+folder required
-  CHECK_FALSE(run_cli({"hyperpix", "user", "delete"}).has_value());         // email required
-  CHECK_FALSE(run_cli({"hyperpix", "bogus"}).has_value());                  // unknown command
-  CHECK(run_cli({"hyperpix", "user", "list"})->command == hyperpix::Command::UserList);
-  const auto modify = run_cli({"hyperpix", "user", "modify", "--email", "a@b.c", "--folder", "/new"});
+  CHECK_FALSE(run_cli({"hyperpix", "user", "add", "--db", "/db"}).has_value()); // email+dirs required
+  CHECK_FALSE(run_cli({"hyperpix", "user", "add", "--db", "/db", "--email", "a@b.c", "--datadir", "/var"})
+                  .has_value()); // needs --mediadir
+  CHECK_FALSE(run_cli({"hyperpix", "user", "add", "--db", "/db", "--email", "a@b.c", "--mediadir", "/pics"})
+                  .has_value()); // needs --datadir
+  CHECK_FALSE(run_cli({"hyperpix", "user", "add", "--email", "a@b.c"}).has_value()); // --db required
+  CHECK_FALSE(run_cli({"hyperpix", "user", "delete", "--db", "/db"}).has_value());   // email required
+  CHECK_FALSE(run_cli({"hyperpix", "bogus", "--db", "/db"}).has_value());             // unknown command
+  CHECK(run_cli({"hyperpix", "user", "list", "--db", "/db"})->command == hyperpix::Command::UserList);
+  const auto modify = run_cli({"hyperpix", "user", "modify", "--db", "/db", "--email", "a@b.c", "--mediadir",
+                               "/new", "--datadir", "/var2"});
   REQUIRE(modify.has_value());
   CHECK(modify->command == hyperpix::Command::UserModify);
-  CHECK(modify->folder == "/new");
-  CHECK_FALSE(run_cli({"hyperpix", "user", "modify", "--email", "a@b.c"}).has_value()); // needs --folder
-  CHECK_FALSE(run_cli({"hyperpix", "user", "create", "--email", "a@b.c"}).has_value()); // needs --folder
-  CHECK_FALSE(run_cli({"hyperpix", "user", "modify", "--folder", "/new"}).has_value()); // needs --email
-  const auto reset = run_cli({"hyperpix", "user", "reset", "--email", "a@b.c"});
+  CHECK(modify->media_dir == "/new");
+  CHECK(modify->data_dir == "/var2");
+  CHECK_FALSE(run_cli({"hyperpix", "user", "modify", "--db", "/db", "--email", "a@b.c"}).has_value()); // needs dirs
+  CHECK_FALSE(run_cli({"hyperpix", "user", "add", "--db", "/db", "--email", "a@b.c"}).has_value());    // needs dirs
+  CHECK_FALSE(run_cli({"hyperpix", "user", "modify", "--db", "/db", "--mediadir", "/new", "--datadir",
+                       "/var2"})
+                  .has_value()); // needs --email
+  const auto reset = run_cli({"hyperpix", "user", "reset", "--db", "/db", "--email", "a@b.c"});
   REQUIRE(reset.has_value());
   CHECK(reset->command == hyperpix::Command::UserReset);
-  CHECK_FALSE(run_cli({"hyperpix", "user", "reset"}).has_value());
+  CHECK_FALSE(run_cli({"hyperpix", "user", "reset", "--db", "/db"}).has_value());
   CHECK(run_cli({"hyperpix", "--help"})->command == hyperpix::Command::Help);
 }
 
@@ -139,6 +160,11 @@ TEST_CASE("form, cookie and escaping helpers") {
   CHECK(cookies.at("beta") == "two");
 
   CHECK(html_escape("<b>\"x\"</b>") == "&lt;b&gt;&quot;x&quot;&lt;/b&gt;");
+  // json_escape neutralizes an inlined </script> breakout
+  const std::string escaped = hyperpix::json_escape("</script><x>");
+  CHECK(escaped.find('<') == std::string::npos);
+  CHECK(escaped.find(">") == std::string::npos);
+  CHECK(escaped.find("\\u003c") != std::string::npos);
   CHECK(mime_type_for("photo.JPG") == "image/jpeg");
   CHECK(file_extension("archive.tar.gz") == "gz");
 }

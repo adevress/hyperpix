@@ -38,15 +38,10 @@ bool env_bool(const char* name, bool fallback) {
 
 Config load_config() {
   Config config;
-  config.host = env_string("HYPERPIX_HOST", config.host);
-  config.port = static_cast<std::uint16_t>(env_int("HYPERPIX_PORT", config.port));
   config.data_dir = env_string("HYPERPIX_DATA_DIR", config.data_dir);
-  config.db_path = env_string("HYPERPIX_DB_PATH", config.data_dir + "/db");
+  config.db_path = config.data_dir + "/db"; // overridden by the mandatory --db option
   config.originals_dir = env_string("HYPERPIX_ORIGINALS_DIR", config.data_dir + "/originals");
   config.thumbs_dir = env_string("HYPERPIX_THUMBS_DIR", config.data_dir + "/thumbs");
-  config.admin_email = env_string("HYPERPIX_ADMIN_EMAIL", config.admin_email);
-  config.admin_password = env_string("HYPERPIX_ADMIN_PASSWORD", config.admin_password);
-  config.admin_name = env_string("HYPERPIX_ADMIN_NAME", config.admin_name);
   config.worker_threads = static_cast<std::uint32_t>(env_int("HYPERPIX_WORKER_THREADS", config.worker_threads));
   config.session_ttl_seconds = env_int("HYPERPIX_SESSION_TTL", config.session_ttl_seconds);
   config.max_upload_bytes = static_cast<std::uint64_t>(env_int("HYPERPIX_MAX_UPLOAD", static_cast<std::int64_t>(config.max_upload_bytes)));
@@ -58,12 +53,6 @@ Config load_config() {
   config.map_attribution = env_string("HYPERPIX_MAP_ATTRIBUTION", config.map_attribution);
   config.base_url = env_string("HYPERPIX_BASE_URL",
                                fmt::format("http://{}:{}", config.host == "0.0.0.0" ? "localhost" : config.host, config.port));
-  config.oidc.issuer = env_string("HYPERPIX_OIDC_ISSUER", "");
-  config.oidc.client_id = env_string("HYPERPIX_OIDC_CLIENT_ID", "");
-  config.oidc.client_secret = env_string("HYPERPIX_OIDC_CLIENT_SECRET", "");
-  config.oidc.redirect_uri = env_string("HYPERPIX_OIDC_REDIRECT_URI", config.base_url + "/auth/oidc/callback");
-  config.oidc.scopes = env_string("HYPERPIX_OIDC_SCOPES", config.oidc.scopes);
-  config.oidc.enabled = !config.oidc.issuer.empty() && !config.oidc.client_id.empty();
   if (config.worker_threads == 0) {
     config.worker_threads = 1;
   }
@@ -78,8 +67,6 @@ void print_config(const Config& config) {
   fmt::print(stderr, "  thumbs:     {}\n", config.thumbs_dir);
   fmt::print(stderr, "  workers:    {}\n", config.worker_threads);
   fmt::print(stderr, "  base url:   {}\n", config.base_url);
-  fmt::print(stderr, "  admin:      {}\n", config.admin_email);
-  fmt::print(stderr, "  oidc:       {}\n", config.oidc.enabled ? config.oidc.issuer : "disabled");
   fmt::print(stderr, "  map tiles:  {}\n", config.map_tile_url);
 }
 
