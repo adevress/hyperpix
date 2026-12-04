@@ -1,8 +1,11 @@
 #include <algorithm>
+#include <chrono>
 #include <csignal>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <thread>
 #include <vector>
@@ -57,8 +60,12 @@ int run_server(const hyperpix::Config& config, hyperpix::Database& db,
   std::atomic<bool> failed{false};
   std::vector<std::thread> threads;
   threads.reserve(endpoints.size());
-  for (const auto& endpoint : endpoints) {
-    threads.emplace_back([&config, &db, &failed, endpoint]() {
+  for (std::size_t index = 0; index < endpoints.size(); index += 1) {
+    // The periodic rescan is armed by a single listener only, so several
+    // --listen addresses never run overlapping scans of the same collection.
+    const bool primary = index == 0;
+    const dojio::Ipv4Endpoint endpoint = endpoints[index];
+    threads.emplace_back([&config, &db, &failed, endpoint, primary]() {
       auto engine = dojio::RingEngine::create(dojio::RingEngineOptions{.entries = 4096});
       if (!engine.has_value()) {
         fmt::print(stderr, "hyperpix: io_uring unavailable: {}\n", engine.error().message);
@@ -104,9 +111,67 @@ int run_server(const hyperpix::Config& config, hyperpix::Database& db,
                           [&](dojio::RingEngine&, dojio::Result<dojio::TimeoutResult>) { watch(); });
       };
       watch();
+
+      // Re-scan every account's media directory. The scan can take a long time
+      // on a large collection, so it always runs on the worker pool. The first
+      // scan starts right away (deferred, so it never delays startup) and the
+      // timer is only re-armed once a scan has completed (or failed): two scans
+      // never overlap, and the effective period is max(interval, scan time).
+      std::function<void(std::int64_t)> arm_rescan; // forward declaration
+      dojio::OperationId rescan_timer{dojio::k_invalid_operation_id};
+      std::function<void()> scan_accounts = [&]() {
+        runtime.submit([&config, &db, &runtime, &arm_rescan]() {
+          std::uint64_t added = 0;
+          std::uint64_t accounts = 0;
+          for (const auto& user : db.users()) {
+            if (user.media_dir.empty()) {
+              continue;
+            }
+            accounts += 1;
+            if (const auto indexed = hyperpix::sync_library(config, db, user); indexed.has_value()) {
+              added += *indexed;
+            } else {
+              fmt::print(stderr, "hyperpix: rescan of {} failed: {}\n", user.media_dir, indexed.error());
+            }
+          }
+          if (added > 0) {
+            fmt::print(stderr, "hyperpix: rescan indexed {} new file(s) across {} account(s)\n", added, accounts);
+          }
+          // Re-arm the timer on the event-loop thread, now that the scan is over.
+          runtime.post([&arm_rescan, interval = config.rescan_interval_seconds]() { arm_rescan(interval); });
+        });
+      };
+      arm_rescan = [&](std::int64_t delay_seconds) {
+        if (g_stop.load() || config.rescan_interval_seconds <= 0) {
+          return;
+        }
+        rescan_timer = (**engine).submit(
+            dojio::Timer{std::chrono::seconds{delay_seconds}},
+            [&](dojio::RingEngine&, dojio::Result<dojio::TimeoutResult>) {
+              rescan_timer = dojio::k_invalid_operation_id;
+              if (g_stop.load()) {
+                return;
+              }
+              scan_accounts();
+            });
+      };
+      if (primary) {
+        scan_accounts();
+      }
+
       fmt::print(stderr, "hyperpix listening on http://{}:{}\n", kiwaii::http::ipv4_to_string(endpoint.address),
                  server.port());
       (**engine).process(dojio::RingEngine::ProcessMode::Forever);
+      // Cancel hyperpix's own long-lived operations before the HttpServer
+      // destructor runs: kiwaii's shutdown drains every pending operation
+      // (`process(Batch)`), so the wakeup read (which never completes on its
+      // own) and a pending rescan timer (up to the full interval) would
+      // otherwise make shutdown block.
+      runtime.disarm();
+      if (rescan_timer.value != 0) {
+        (**engine).cancel(rescan_timer);
+        rescan_timer = dojio::k_invalid_operation_id;
+      }
     });
   }
   for (auto& thread : threads) {
@@ -219,17 +284,9 @@ int main(int argc, char** argv) {
   hyperpix::App seed_app{config, db};
   seed_app.seed_demo();
 
-  // Pick up pictures added to a user's collection folder while the server was
-  // not running: the folder is the source of truth for that account.
-  for (const auto& user : db.users()) {
-    if (user.media_dir.empty()) {
-      continue;
-    }
-    const auto indexed = hyperpix::sync_library(config, db, user);
-    if (indexed.has_value() && *indexed > 0) {
-      fmt::print(stderr, "hyperpix: indexed {} new file(s) in {} for {}\n", *indexed, user.media_dir, user.email);
-    }
-  }
+  // Media directories are not scanned here: the server triggers an immediate
+  // rescan on its worker pool once it is listening (see run_server), so a large
+  // collection never delays startup.
 
   std::vector<dojio::Ipv4Endpoint> endpoints;
   if (cli.listens.empty()) {

@@ -35,6 +35,13 @@ public:
   /// Arms the wakeup pipe read on the event-loop thread.
   void arm();
 
+  /// Stops accepting wakeups and completes the pending wakeup-pipe read. Must
+  /// be called on the event-loop thread once the loop has returned and before
+  /// the HTTP server is destroyed: the armed read is an operation that never
+  /// completes on its own, and kiwaii's shutdown drain (`process(Batch)`) would
+  /// otherwise block forever waiting for it.
+  void disarm();
+
   /// Queues blocking work on the worker pool.
   void submit(std::function<void()> job);
 

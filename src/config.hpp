@@ -20,6 +20,9 @@ struct Config {
   std::int64_t session_ttl_seconds = 30LL * 24 * 60 * 60;
   std::uint64_t max_upload_bytes = 512ULL * 1024 * 1024;
   std::int64_t trash_retention_days = 30;
+  /// How often every account's media directory is re-scanned for new files, in
+  /// seconds (0 disables the periodic scan). The scan runs on the worker pool.
+  std::int64_t rescan_interval_seconds = 10 * 60;
   bool seed_demo = true;
   bool registration_enabled = false;
   std::string instance_name = "Hyperpix";

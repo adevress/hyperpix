@@ -46,6 +46,7 @@ Config load_config() {
   config.session_ttl_seconds = env_int("HYPERPIX_SESSION_TTL", config.session_ttl_seconds);
   config.max_upload_bytes = static_cast<std::uint64_t>(env_int("HYPERPIX_MAX_UPLOAD", static_cast<std::int64_t>(config.max_upload_bytes)));
   config.trash_retention_days = env_int("HYPERPIX_TRASH_DAYS", config.trash_retention_days);
+  config.rescan_interval_seconds = env_int("HYPERPIX_RESCAN_INTERVAL", config.rescan_interval_seconds);
   config.seed_demo = env_bool("HYPERPIX_SEED_DEMO", config.seed_demo);
   config.registration_enabled = env_bool("HYPERPIX_REGISTRATION", config.registration_enabled);
   config.instance_name = env_string("HYPERPIX_INSTANCE_NAME", config.instance_name);
@@ -67,6 +68,11 @@ void print_config(const Config& config) {
   fmt::print(stderr, "  thumbs:     {}\n", config.thumbs_dir);
   fmt::print(stderr, "  workers:    {}\n", config.worker_threads);
   fmt::print(stderr, "  base url:   {}\n", config.base_url);
+  if (config.rescan_interval_seconds > 0) {
+    fmt::print(stderr, "  rescan:     every {}s\n", config.rescan_interval_seconds);
+  } else {
+    fmt::print(stderr, "  rescan:     disabled\n");
+  }
   fmt::print(stderr, "  map tiles:  {}\n", config.map_tile_url);
 }
 

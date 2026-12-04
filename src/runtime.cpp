@@ -71,6 +71,15 @@ bool Runtime::start() {
 
 void Runtime::arm() { arm_read(); }
 
+void Runtime::disarm() {
+  stopping_.store(true);
+  if (wake_write_ >= 0) {
+    const char byte = 'x';
+    const ssize_t written = ::write(wake_write_, &byte, 1); // C API boundary
+    (void)written; // a full pipe already has a byte ready for the pending read
+  }
+}
+
 void Runtime::read_file_async(std::string path, std::function<void(Result<std::string>)> callback) {
   // Runs on the event-loop thread so every dojio operation is submitted there.
   post([this, path = std::move(path), callback = std::move(callback)]() mutable {
@@ -216,6 +225,9 @@ void Runtime::on_read(dojio::Result<dojio::ReadResult<std::array<std::uint8_t, 2
   {
     std::lock_guard lock{mutex_};
     completions.swap(completions_);
+  }
+  if (stopping_.load()) {
+    return; // shutting down: drop queued completions instead of starting work
   }
   for (auto& completion : completions) {
     try {

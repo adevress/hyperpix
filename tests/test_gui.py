@@ -109,6 +109,7 @@ def main():
     env.update(
         HYPERPIX_DATA_DIR=data,
         HYPERPIX_SEED_DEMO="0",
+        HYPERPIX_RESCAN_INTERVAL="1",  # rescan the collection every second
     )
     db = os.path.join(data, "db")
 
@@ -254,6 +255,20 @@ def main():
         status, _, body = anon.request("GET", "/sharing/links", headers={"Host": "evil.example"})
         check(b"evil.example" not in body and f"127.0.0.1:{port}".encode() in body,
               "share URLs use the configured base URL, not the Host header")
+
+        # 12. the periodic rescan indexes files dropped into the collection while
+        # the server is running (no restart needed).
+        with open(os.path.join(collection, "external.png"), "wb") as handle:
+            handle.write(make_png(40, 30, 21))
+        deadline = time.time() + 15
+        found = False
+        while time.time() < deadline:
+            status, _, assets_body = anon.request("GET", "/api/assets")
+            if any(a["originalFileName"] == "external.png" for a in json.loads(assets_body)["data"]):
+                found = True
+                break
+            time.sleep(0.5)
+        check(found, "periodic rescan indexes files added to the collection while running")
 
         print("ALL GUI INTERACTION CHECKS PASSED")
     finally:

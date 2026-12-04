@@ -88,6 +88,7 @@ strings fall back to the default. Booleans accept `1`, `true`, `yes` or `on`
 | `HYPERPIX_SESSION_TTL` | integer (s) | `2592000` (30 days) | Session lifetime. |
 | `HYPERPIX_MAX_UPLOAD` | integer (bytes) | `536870912` (512 MiB) | Maximum accepted upload size. |
 | `HYPERPIX_TRASH_DAYS` | integer | `30` | Trash retention before permanent purge. |
+| `HYPERPIX_RESCAN_INTERVAL` | integer (s) | `600` (10 min) | How often every account's media directory is re-scanned for new files. `0` disables the periodic scan. |
 
 ### Instance
 
@@ -102,6 +103,26 @@ strings fall back to the default. Booleans accept `1`, `true`, `yes` or `on`
 
 The listen host and port are **not** environment variables: they are the
 `--listen` option, defaulting to `0.0.0.0:2283`.
+
+### Periodic media rescan
+
+While the server runs, every account's `media_dir` is re-scanned for files added
+outside Hyperpix (an external copy, rsync, a camera import, ...). New pictures
+and videos are indexed exactly like at account creation (recursively, media
+extensions only, de-duplicated by checksum) and become visible without a
+restart.
+
+- Interval: `HYPERPIX_RESCAN_INTERVAL` seconds (default **600**, i.e. 10 min;
+  `0` disables it).
+- The scan runs on the **worker pool**, never on the event loop.
+- The timer is re-armed only **after** a scan completes (or fails), so a slow
+  scan of a very large collection never overlaps the next one — the effective
+  period is `max(interval, scan duration)`.
+- With several `--listen` addresses, only one listener arms the scanner, so the
+  collections are never scanned twice in parallel.
+- The **first** scan runs as soon as the server is listening (submitted to the
+  worker pool, never on the startup path), so a large collection does not delay
+  startup; subsequent scans follow every `HYPERPIX_RESCAN_INTERVAL` seconds.
 
 Removed variables (no longer read): `HYPERPIX_DB_PATH` (use `--db`),
 `HYPERPIX_HOST`, `HYPERPIX_PORT`, `HYPERPIX_ADMIN_EMAIL`,
