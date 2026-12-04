@@ -28,8 +28,6 @@ struct Shell {
   Stats stats;
   std::vector<Album> recent_albums;
   bool viewer = false;
-  /// Include the Leaflet assets (map page and asset location editor).
-  bool leaflet = false;
 };
 
 /// Inline SVG icon from the Material Design icon set (path data embedded).

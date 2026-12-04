@@ -218,7 +218,7 @@ std::string shell(const Shell& sh, std::string body) {
 <link rel="stylesheet" href="/static/app.css?v=0.2.0">
 <script defer src="/static/htmx.min.js?v=0.2.0"></script>
 <script defer src="/static/app.js?v=0.2.0"></script>
-{8}
+<script defer src="/static/map.js?v=0.2.0"></script>
 </head>
 <body class="{3}">
 <div class="app">
@@ -240,9 +240,7 @@ std::string shell(const Shell& sh, std::string body) {
 </body>
 </html>)",
       sh.theme, html_escape(sh.title), html_escape(config.instance_name), sh.viewer ? "asset-viewer-open" : "",
-      sidebar, navbar, body, icon("upload", 22),
-      sh.leaflet ? R"(<link rel="stylesheet" href="/static/leaflet.css?v=0.2.0"><link rel="stylesheet" href="/static/markercluster.css?v=0.2.0"><script defer src="/static/leaflet.js?v=0.2.0"></script><script defer src="/static/leaflet.markercluster.js?v=0.2.0"></script><script defer src="/static/map.js?v=0.2.0"></script>)"
-                 : std::string{});
+      sidebar, navbar, body, icon("upload", 22));
 }
 
 std::string login_page(const Config& config, std::string_view error, std::string_view email,

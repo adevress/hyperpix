@@ -226,8 +226,8 @@ def main():
         status, _, body = anon.request("GET", "/api/map/markers")
         check(status == 200 and asset_id.encode() in body and b"48.856600" in body, "markers API returns the located photo")
         status, _, body = anon.request("GET", "/map")
-        check(status == 200 and b"/static/leaflet.js" in body and b'id="map-data"' in body and asset_id.encode() in body,
-              "map page ships Leaflet and marker data")
+        check(status == 200 and b"/static/map.js" in body and b'id="map-data"' in body and asset_id.encode() in body,
+              "map page ships map.js and marker data")
         status, _, body = anon.request("GET", f"/assets/{asset_id}/location", headers={"HX-Request": "true"})
         check(status == 200 and b"location-picker" in body, "location editor modal renders a Leaflet picker")
 

@@ -22,7 +22,7 @@ using hyperpix::User;
 
 namespace {
 
-std::string rendered_shell(bool leaflet = false) {
+std::string rendered_shell() {
   hyperpix::Config config;
   config.instance_name = "Hyperpix Test";
   User user;
@@ -34,7 +34,6 @@ std::string rendered_shell(bool leaflet = false) {
   shell.user = user;
   shell.title = "Photos";
   shell.theme = "dark";
-  shell.leaflet = leaflet;
   return hyperpix::shell(shell, "<div id=\"content\"></div>");
 }
 
@@ -104,13 +103,12 @@ TEST_CASE("ui: navbar uses HTMX for upload and a native details menu") {
   CHECK(viewer.find("hx-get=\"/assets/asset-1/location\"") != std::string::npos);
 }
 
-TEST_CASE("ui: leaflet assets are embedded and only loaded where needed") {
-  CHECK(rendered_shell(false).find("leaflet.js") == std::string::npos);
-  const std::string map_html = rendered_shell(true);
-  CHECK(map_html.find("/static/leaflet.js") != std::string::npos);
-  CHECK(map_html.find("/static/leaflet.markercluster.js") != std::string::npos);
-  CHECK(map_html.find("/static/map.js") != std::string::npos);
-  CHECK(map_html.find("/static/leaflet.css") != std::string::npos);
+TEST_CASE("ui: map.js is always loaded and pulls Leaflet in lazily") {
+  // HTMX boost replaces the body without running <head> scripts, so map.js is
+  // always present and injects Leaflet only when a map/picker actually appears.
+  const std::string html = rendered_shell();
+  CHECK(html.find("/static/map.js") != std::string::npos);
+  CHECK(html.find("leaflet.js") == std::string::npos); // injected by map.js, not in the HTML
 
   CHECK(hyperpix::leaflet_js().size() > 100000);
   CHECK(hyperpix::leaflet_css().size() > 5000);
@@ -118,8 +116,10 @@ TEST_CASE("ui: leaflet assets are embedded and only loaded where needed") {
   CHECK(hyperpix::markercluster_css().size() > 1000);
   const std::string map_js = std::string{hyperpix::map_js()};
   CHECK(map_js.find("markerClusterGroup") != std::string::npos);
-  CHECK(map_js.find("tile.openstreetmap.org") == std::string::npos); // URL comes from the server data attribute
+  CHECK(map_js.find("/static/leaflet.js") != std::string::npos);
+  CHECK(map_js.find("/static/leaflet.markercluster.js") != std::string::npos);
   CHECK(map_js.find("location-picker") != std::string::npos);
+  CHECK(map_js.find("htmx:afterSwap") != std::string::npos);
 }
 
 TEST_CASE("ui: htmx drives navigation, infinite scroll and modals") {

@@ -96,7 +96,7 @@ std::string timeline_fragment_page(Database& db, const User& user, AssetView vie
 }
 
 std::string shell_for(App& app, Database& db, const User& user, std::string active, std::string title, std::string body,
-                      const HttpRequest& request, bool viewer = false, bool leaflet = false) {
+                      const HttpRequest& request, bool viewer = false) {
   Shell sh;
   sh.config = &app.config();
   sh.user = user;
@@ -110,7 +110,6 @@ std::string shell_for(App& app, Database& db, const User& user, std::string acti
   }
   sh.recent_albums = std::move(albums);
   sh.viewer = viewer;
-  sh.leaflet = leaflet;
   return shell(sh, std::move(body));
 }
 
@@ -1017,7 +1016,6 @@ HttpResponse App::route(const HttpRequest& request) {
     sh.theme = theme_for(request);
     sh.stats = db_.stats(user.id);
     sh.viewer = true;
-    sh.leaflet = true; // the location editor uses a Leaflet picker
     return HttpResponse::html(200, shell(sh, body));
   }
 
@@ -1308,7 +1306,7 @@ HttpResponse App::route(const HttpRequest& request) {
           R"(<div class="empty-state">{}<h2>No located photos yet</h2><p>Add GPS EXIF, or open a photo and set its location from the info panel.</p></div>)",
           icon("map", 48));
     }
-    return HttpResponse::html(200, shell_for(*this, db_, user, "map", "Map", body, request, false, true));
+    return HttpResponse::html(200, shell_for(*this, db_, user, "map", "Map", body, request));
   }
   if (method == "GET" && path == "/memories") {
     const auto now = to_datetime(now_ms());
