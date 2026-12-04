@@ -130,9 +130,10 @@ anymore — pass `--db PATH` on the command line.
 
 ## Limitations
 
-This is an early, functional slice rather than full Immich parity. Notable gaps:
+This is an early, functional slice, expected bugs.
 machine learning (smart search, faces, duplicate detection heuristics),
 video transcoding/streaming, WebSockets, mobile apps, partners, folders, tags
 UI beyond a read-only list, and the full Immich REST API. Blocking work (RocksDB, disk, EXIF, thumbnails) runs on the worker pool,
 so the dojio event loop never blocks; a request is merely completed a few
 microseconds later through the wakeup pipe.
+If you want a full mature implementation of a photo collection management, use [Immich](https://github.com/immich-app/immich)
