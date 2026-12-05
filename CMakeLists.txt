@@ -1,10 +1,28 @@
 cmake_minimum_required(VERSION 3.22)
-project(hyperpix VERSION 0.1.0 LANGUAGES CXX)
+
+# The version is declared once in the VERSION file and propagated to CMake, to
+# the binaries (HYPERPIX_VERSION) and to the Nix packages (see package.nix).
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" HYPERPIX_VERSION LIMIT_COUNT 1)
+if(NOT HYPERPIX_VERSION MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$")
+  message(FATAL_ERROR "VERSION must contain a single x.y.z string")
+endif()
+
+project(hyperpix VERSION ${HYPERPIX_VERSION} LANGUAGES CXX)
 
 include(CTest)
-include(FetchContent)
+include(GNUInstallDirs)
 
 option(HYPERPIX_LTO_OPT "Enable LTO" OFF)
+option(HYPERPIX_SANITIZER "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+option(HYPERPIX_SANITIZER_ADDRESS "Build with AddressSanitizer" OFF)
+option(HYPERPIX_SANITIZER_UNDEFINED "Build with UndefinedBehaviorSanitizer" OFF)
+
+# HYPERPIX_SANITIZER is the umbrella switch documented in the README; the two
+# per-sanitizer options let a packaging recipe enable exactly one runtime.
+if(HYPERPIX_SANITIZER)
+  set(HYPERPIX_SANITIZER_ADDRESS ON)
+  set(HYPERPIX_SANITIZER_UNDEFINED ON)
+endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -13,57 +31,165 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE RelWithDebInfo)
 endif()
 
+##
+## External dependencies (see misc/PACKAGING_GUIDELINES.md).
+##
+## Resolution order: pkg-config first (when the dependency ships a .pc file),
+## then a CMake package config, then a plain header/library lookup. Every
+## dependency is exposed as the imported-style target hyperpix_ext::<name>, which
+## carries the include directories and the libraries the dependency needs.
+##
 find_package(Threads REQUIRED)
-find_package(ZLIB REQUIRED)
-find_package(OpenSSL REQUIRED)
 find_package(PkgConfig REQUIRED)
-pkg_check_modules(ROCKSDB REQUIRED rocksdb)
-pkg_check_modules(EXIF REQUIRED libexif)
-pkg_check_modules(WEBP REQUIRED libwebp)
 
-# kiwaii (and transitively dojio) from the sibling checkout when present;
-# otherwise the pinned upstream repositories are fetched.
-if(EXISTS "${PROJECT_SOURCE_DIR}/../kiwaii/CMakeLists.txt")
-  set(FETCHCONTENT_SOURCE_DIR_KIWAII "${PROJECT_SOURCE_DIR}/../kiwaii" CACHE PATH "kiwaii source tree" FORCE)
-  set(FETCHCONTENT_SOURCE_DIR_DOJIO "${PROJECT_SOURCE_DIR}/../dojio" CACHE PATH "dojio source tree" FORCE)
-endif()
-
-# cxxopts for the CLI. dojio/kiwaii already fetch it, so reuse that target when
-# present and fall back to a fetch (with an offline source override).
-if(NOT TARGET cxxopts::cxxopts)
-  set(CXXOPTS_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-  set(CXXOPTS_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-  set(CXXOPTS_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
-  if(EXISTS "${PROJECT_SOURCE_DIR}/../dojio/build-agent/_deps/cxxopts-src/CMakeLists.txt")
-    set(FETCHCONTENT_SOURCE_DIR_CXXOPTS "${PROJECT_SOURCE_DIR}/../dojio/build-agent/_deps/cxxopts-src" CACHE PATH "cxxopts source tree" FORCE)
-  endif()
-  FetchContent_Declare(cxxopts
-    GIT_REPOSITORY https://github.com/jarro2783/cxxopts.git
-    GIT_TAG v3.2.1
-    GIT_SHALLOW TRUE
+function(hyperpix_find_external name)
+  cmake_parse_arguments(
+    _dep
+    "HEADER_ONLY"
+    "PKG_CONFIG;CMAKE_PACKAGE;HEADER"
+    "CMAKE_TARGETS;LIBRARIES"
+    ${ARGN}
   )
-  FetchContent_MakeAvailable(cxxopts)
-endif()
 
-set(KIWAII_LTO_OPT OFF CACHE BOOL "disable LTO for kiwaii" FORCE)
-FetchContent_Declare(kiwaii
-  GIT_REPOSITORY "https://github.com/adevress/kiwaii.git"
-  GIT_TAG main
+  add_library(hyperpix_ext_${name} INTERFACE)
+  add_library(hyperpix_ext::${name} ALIAS hyperpix_ext_${name})
+
+  # 1. pkg-config
+  if(_dep_PKG_CONFIG)
+    pkg_check_modules(HYPERPIX_PC_${name} QUIET IMPORTED_TARGET GLOBAL ${_dep_PKG_CONFIG})
+    if(HYPERPIX_PC_${name}_FOUND)
+      target_link_libraries(hyperpix_ext_${name} INTERFACE PkgConfig::HYPERPIX_PC_${name})
+      return()
+    endif()
+  endif()
+
+  # 2. CMake package config
+  if(_dep_CMAKE_PACKAGE)
+    find_package(${_dep_CMAKE_PACKAGE} QUIET)
+    set(_targets_found ON)
+    foreach(_target IN LISTS _dep_CMAKE_TARGETS)
+      if(NOT TARGET ${_target})
+        set(_targets_found OFF)
+      endif()
+    endforeach()
+    if(_dep_CMAKE_TARGETS AND _targets_found)
+      target_link_libraries(hyperpix_ext_${name} INTERFACE ${_dep_CMAKE_TARGETS})
+      return()
+    endif()
+  endif()
+
+  # 3. headers and libraries
+  find_path(HYPERPIX_${name}_INCLUDE_DIR ${_dep_HEADER})
+  if(NOT HYPERPIX_${name}_INCLUDE_DIR)
+    message(
+      FATAL_ERROR
+      "hyperpix: cannot locate the ${name} dependency (missing header ${_dep_HEADER})"
+    )
+  endif()
+  target_include_directories(hyperpix_ext_${name} INTERFACE ${HYPERPIX_${name}_INCLUDE_DIR})
+
+  if(NOT _dep_HEADER_ONLY)
+    foreach(_lib IN LISTS _dep_LIBRARIES)
+      find_library(HYPERPIX_${name}_${_lib}_LIBRARY ${_lib})
+      if(NOT HYPERPIX_${name}_${_lib}_LIBRARY)
+        message(
+          FATAL_ERROR
+          "hyperpix: cannot locate the ${name} dependency (missing library ${_lib})"
+        )
+      endif()
+      target_link_libraries(hyperpix_ext_${name} INTERFACE ${HYPERPIX_${name}_${_lib}_LIBRARY})
+    endforeach()
+  endif()
+endfunction()
+
+hyperpix_find_external(kiwaii
+  PKG_CONFIG kiwaii
+  HEADER kiwaii/http/server.hpp
+  LIBRARIES kiwaii
 )
-FetchContent_MakeAvailable(kiwaii)
+hyperpix_find_external(dojio
+  PKG_CONFIG dojio
+  HEADER dojio/dojio.hpp
+  LIBRARIES dojio
+)
+hyperpix_find_external(fmt
+  PKG_CONFIG fmt
+  CMAKE_PACKAGE fmt CMAKE_TARGETS fmt::fmt
+  HEADER fmt/format.h
+  LIBRARIES fmt
+)
+hyperpix_find_external(tl_expected
+  HEADER_ONLY
+  CMAKE_PACKAGE tl-expected CMAKE_TARGETS tl::expected
+  HEADER tl/expected.hpp
+)
+hyperpix_find_external(rocksdb
+  PKG_CONFIG rocksdb
+  CMAKE_PACKAGE RocksDB CMAKE_TARGETS RocksDB::rocksdb
+  HEADER rocksdb/db.h
+  LIBRARIES rocksdb
+)
+hyperpix_find_external(libexif
+  PKG_CONFIG libexif
+  HEADER libexif/exif-data.h
+  LIBRARIES exif
+)
+hyperpix_find_external(libwebp
+  PKG_CONFIG libwebp
+  CMAKE_PACKAGE WebP CMAKE_TARGETS WebP::webp
+  HEADER webp/decode.h
+  LIBRARIES webp
+)
+hyperpix_find_external(zlib
+  PKG_CONFIG zlib
+  CMAKE_PACKAGE ZLIB CMAKE_TARGETS ZLIB::ZLIB
+  HEADER zlib.h
+  LIBRARIES z
+)
+hyperpix_find_external(openssl
+  PKG_CONFIG openssl
+  CMAKE_PACKAGE OpenSSL CMAKE_TARGETS OpenSSL::SSL OpenSSL::Crypto
+  HEADER openssl/ssl.h
+  LIBRARIES ssl crypto
+)
 
-option(HYPERPIX_SANITIZER "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+# Embedded dependencies: cxxopts (CLI) and doctest (tests); see external/CMakeLists.txt
+add_subdirectory(external)
 
+##
+## Compiler flags
+##
 list(APPEND HYPERPIX_FLAGS
   -Wall -Wextra -Wno-missing-field-initializers -Wformat-security -Wshadow
   -fno-omit-frame-pointer -fwrapv
 )
 
-if(HYPERPIX_SANITIZER)
-  list(APPEND HYPERPIX_FLAGS -fsanitize=address,undefined -fno-sanitize-recover=all)
-  list(APPEND HYPERPIX_LINK_FLAGS -fsanitize=address,undefined)
+set(HYPERPIX_ANY_SANITIZER OFF)
+if(HYPERPIX_SANITIZER_ADDRESS OR HYPERPIX_SANITIZER_UNDEFINED)
+  set(HYPERPIX_ANY_SANITIZER ON)
 endif()
 
+# a sanitizer report is much easier to read on a non-LTO build, and the two do
+# not need to be combined on a debug/testing binary
+if(HYPERPIX_LTO_OPT AND HYPERPIX_ANY_SANITIZER)
+  message(STATUS "LTO disabled because a sanitizer is enabled")
+elseif(HYPERPIX_LTO_OPT)
+  list(APPEND HYPERPIX_FLAGS -flto)
+endif()
+
+if(HYPERPIX_SANITIZER_ADDRESS)
+  list(APPEND HYPERPIX_FLAGS -fsanitize=address -fsanitize-address-use-after-scope)
+  list(APPEND HYPERPIX_LINK_FLAGS -fsanitize=address)
+endif()
+
+if(HYPERPIX_SANITIZER_UNDEFINED)
+  list(APPEND HYPERPIX_FLAGS -fsanitize=undefined -fno-sanitize-recover=all)
+  list(APPEND HYPERPIX_LINK_FLAGS -fsanitize=undefined)
+endif()
+
+##
+## hyperpix core: the server, the library and the database access
+##
 add_library(hyperpix_core STATIC
   src/config.cpp
   src/cli.cpp
@@ -79,11 +205,28 @@ add_library(hyperpix_core STATIC
   src/app.cpp
 )
 target_include_directories(hyperpix_core PUBLIC src vendor)
-target_link_libraries(hyperpix_core PUBLIC kiwaii fmt::fmt OpenSSL::SSL OpenSSL::Crypto ZLIB::ZLIB
-  ${ROCKSDB_LIBRARIES} ${EXIF_LIBRARIES} ${WEBP_LIBRARIES} Threads::Threads
-  PRIVATE cxxopts::cxxopts)
-target_include_directories(hyperpix_core PUBLIC ${ROCKSDB_INCLUDE_DIRS} ${EXIF_INCLUDE_DIRS} ${WEBP_INCLUDE_DIRS})
-target_link_directories(hyperpix_core PUBLIC ${ROCKSDB_LIBRARY_DIRS} ${EXIF_LIBRARY_DIRS} ${WEBP_LIBRARY_DIRS})
+target_link_libraries(hyperpix_core
+  PUBLIC
+    hyperpix_ext::kiwaii
+    hyperpix_ext::dojio
+    hyperpix_ext::tl_expected
+    hyperpix_ext::fmt
+    hyperpix_ext::rocksdb
+    hyperpix_ext::libexif
+    hyperpix_ext::libwebp
+    hyperpix_ext::openssl
+    hyperpix_ext::zlib
+    Threads::Threads
+  PRIVATE
+    cxxopts::cxxopts
+)
+# the server reports the version declared in VERSION (see /api/server-info)
+target_compile_definitions(hyperpix_core PRIVATE
+  HYPERPIX_VERSION="${PROJECT_VERSION}"
+  HYPERPIX_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
+  HYPERPIX_VERSION_MINOR=${PROJECT_VERSION_MINOR}
+  HYPERPIX_VERSION_PATCH=${PROJECT_VERSION_PATCH}
+)
 target_compile_options(hyperpix_core PRIVATE ${HYPERPIX_FLAGS})
 target_link_options(hyperpix_core PUBLIC ${HYPERPIX_LINK_FLAGS})
 
@@ -104,38 +247,50 @@ set(HYPERPIX_EMBED_ASSETS
 set_source_files_properties(${HYPERPIX_EMBED_ASSETS} PROPERTIES HEADER_FILE_ONLY TRUE)
 target_sources(hyperpix_core PRIVATE ${HYPERPIX_EMBED_ASSETS})
 
+##
+## hyperpix: the single binary (server plus CLI)
+##
 add_executable(hyperpix src/main.cpp)
 target_link_libraries(hyperpix PRIVATE hyperpix_core)
 target_compile_options(hyperpix PRIVATE ${HYPERPIX_FLAGS})
 target_link_options(hyperpix PRIVATE ${HYPERPIX_LINK_FLAGS})
 
-function(hyperpix_add_test target_name label)
-  add_executable(${target_name} ${ARGN})
-  target_link_libraries(${target_name} PRIVATE hyperpix_core doctest)
-  target_compile_options(${target_name} PRIVATE ${HYPERPIX_FLAGS})
-  target_link_options(${target_name} PRIVATE ${HYPERPIX_LINK_FLAGS})
-  add_test(NAME ${target_name}_exe COMMAND ${target_name})
-  set_tests_properties(${target_name}_exe PROPERTIES LABELS "hyperpix;${label}")
-endfunction()
+##
+## Tests
+##
+if(BUILD_TESTING)
+  function(hyperpix_add_test target_name label)
+    add_executable(${target_name} ${ARGN})
+    target_link_libraries(${target_name} PRIVATE hyperpix_core doctest::doctest)
+    target_compile_options(${target_name} PRIVATE ${HYPERPIX_FLAGS})
+    target_link_options(${target_name} PRIVATE ${HYPERPIX_LINK_FLAGS})
+    add_test(NAME ${target_name}_exe COMMAND ${target_name})
+    set_tests_properties(${target_name}_exe PROPERTIES LABELS "hyperpix;${label}")
+  endfunction()
 
-hyperpix_add_test(hyperpix_tests unit tests/test_core.cpp)
-hyperpix_add_test(hyperpix_user_tests unit tests/test_user.cpp)
-hyperpix_add_test(hyperpix_db_tests unit tests/test_db.cpp)
-hyperpix_add_test(hyperpix_http_tests integration tests/test_http.cpp)
-hyperpix_add_test(hyperpix_runtime_tests integration tests/test_runtime.cpp)
-hyperpix_add_test(hyperpix_ui_tests ui tests/test_ui.cpp)
+  hyperpix_add_test(hyperpix_tests unit tests/test_core.cpp)
+  hyperpix_add_test(hyperpix_user_tests unit tests/test_user.cpp)
+  hyperpix_add_test(hyperpix_db_tests unit tests/test_db.cpp)
+  hyperpix_add_test(hyperpix_http_tests integration tests/test_http.cpp)
+  hyperpix_add_test(hyperpix_runtime_tests integration tests/test_runtime.cpp)
+  hyperpix_add_test(hyperpix_ui_tests ui tests/test_ui.cpp)
 
-# End-to-end GUI/HTMX interaction test (boots the real server binary).
-find_package(Python3 COMPONENTS Interpreter QUIET)
-if(Python3_Interpreter_FOUND)
-  add_test(NAME hyperpix_gui_tests
-           COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/test_gui.py $<TARGET_FILE:hyperpix>)
-  set_tests_properties(hyperpix_gui_tests PROPERTIES LABELS "hyperpix;gui")
+  # End-to-end GUI/HTMX interaction test (boots the real server binary).
+  find_package(Python3 COMPONENTS Interpreter QUIET)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME hyperpix_gui_tests
+             COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/test_gui.py $<TARGET_FILE:hyperpix>)
+    set_tests_properties(hyperpix_gui_tests PROPERTIES LABELS "hyperpix;gui")
 
-  # Headless mobile layout test (skips when firefox/geckodriver are absent).
-  add_test(NAME hyperpix_mobile_gui_tests
-           COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/test_mobile_gui.py $<TARGET_FILE:hyperpix>)
-  set_tests_properties(hyperpix_mobile_gui_tests PROPERTIES LABELS "hyperpix;gui")
+    # Headless mobile layout test (skips when firefox/geckodriver are absent).
+    # It owns the gui-mobile label so a packaging recipe can skip it.
+    add_test(NAME hyperpix_mobile_gui_tests
+             COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/test_mobile_gui.py $<TARGET_FILE:hyperpix>)
+    set_tests_properties(hyperpix_mobile_gui_tests PROPERTIES LABELS "hyperpix;gui;gui-mobile")
+  endif()
 endif()
 
-install(TARGETS hyperpix RUNTIME DESTINATION bin)
+##
+## install
+##
+install(TARGETS hyperpix RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})

@@ -486,9 +486,8 @@ void App::handle(const kiwaii::http::Request& request, kiwaii::http::RequestResp
   copy.path = std::string{request.path()};
   copy.query = std::string{request.query()};
   copy.body = std::string{request.body};
-  for (const auto& [name, value, name_hash] : request.headers) {
-    (void)name_hash; // kiwaii caches the lowercased-name hash in the third tuple field
-    copy.headers.emplace_back(std::string{name}, std::string{value});
+  for (const auto& entry : request.headers) {
+    copy.headers.emplace_back(std::string{std::get<0>(entry)}, std::string{std::get<1>(entry)});
   }
   copy.cookies = parse_cookies(request.header("cookie").value_or(""));
   copy.query_params = parse_form(copy.query);
@@ -724,11 +723,14 @@ HttpResponse App::route(const HttpRequest& request) {
     return HttpResponse::json(200, R"({"status":"ok"})");
   }
   if (method == "GET" && path == "/api/server-info") {
-    return HttpResponse::json(200, fmt::format(R"({{"version":"0.1.0","build":"release","instanceName":"{}","trashDays":{}}})",
-                                                json_escape(config_.instance_name), config_.trash_retention_days));
+    return HttpResponse::json(200, fmt::format(R"({{"version":"{}","build":"release","instanceName":"{}","trashDays":{}}})",
+                                                HYPERPIX_VERSION, json_escape(config_.instance_name),
+                                                config_.trash_retention_days));
   }
   if (method == "GET" && path == "/api/server-version") {
-    return HttpResponse::json(200, R"({"major":0,"minor":1,"patch":0})");
+    return HttpResponse::json(200, fmt::format(R"({{"major":{},"minor":{},"patch":{}}})",
+                                                HYPERPIX_VERSION_MAJOR, HYPERPIX_VERSION_MINOR,
+                                                HYPERPIX_VERSION_PATCH));
   }
   // API login is public: handled before the authenticated /api gate below.
   if (method == "POST" && path == "/api/auth/login") {

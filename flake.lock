@@ -1,0 +1,74 @@
+{
+  "nodes": {
+    "dojio": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796413250,
+        "narHash": "sha256-UAEs7eAJd9xdOuMfLiMJKPQU0cBdy4zKgTCuGeM311Q=",
+        "owner": "radiostreams",
+        "repo": "dojio",
+        "rev": "ca0e0cb86e1f5a86262a8630056da16a7ede6671",
+        "type": "github"
+      },
+      "original": {
+        "owner": "radiostreams",
+        "repo": "dojio",
+        "rev": "ca0e0cb86e1f5a86262a8630056da16a7ede6671",
+        "type": "github"
+      }
+    },
+    "kiwaii": {
+      "inputs": {
+        "dojio": [
+          "dojio"
+        ],
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796423520,
+        "narHash": "sha256-wI96eQr8dwBoJgW+AEiu3vu5pSDb/z4g9CKCDiuvTQE=",
+        "owner": "adevress",
+        "repo": "kiwaii",
+        "rev": "54b342fdeca9f5580aa44c42a3aec1a892d3d4ac",
+        "type": "github"
+      },
+      "original": {
+        "owner": "adevress",
+        "ref": "packaging",
+        "repo": "kiwaii",
+        "type": "github"
+      }
+    },
+    "nixpkgs": {
+      "locked": {
+        "lastModified": 1782847189,
+        "narHash": "sha256-twXPFqFsrrY5r28Zh7Homgcp2gUMBgQ6WDS98Q/3xFI=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "b6018f87da91d19d0ab4cf979885689b469cdd41",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixos-25.11",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
+    "root": {
+      "inputs": {
+        "dojio": "dojio",
+        "kiwaii": "kiwaii",
+        "nixpkgs": "nixpkgs"
+      }
+    }
+  },
+  "root": "root",
+  "version": 7
+}
