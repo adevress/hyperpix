@@ -17,8 +17,18 @@
 
 ## Build
 
+Build the main flake targets with `nix build` (the derivation runs the test
+suite in its check phase):
+
 ```sh
-nix-shell --run 'cmake -G Ninja -B build-agent . && ninja -C build-agent'
+nix build .#hyperpix        # GCC
+nix build .#hyperpix-clang  # Clang
+```
+
+For an iterative CMake build, use the flake development shell:
+
+```sh
+nix develop --command bash -c 'cmake -G Ninja -B build-agent . && ninja -C build-agent'
 ```
 
 ## Test

@@ -106,7 +106,8 @@ let
   };
 
   # Development shell (also exposed by flake.nix as `nix develop` and by
-  # shell.nix as `nix-shell`): external dependencies come from `inputsFrom`
+  # `nix-shell` on this non-flake entry point): external dependencies come from
+  # `inputsFrom`
   # (so pkg-config and CMake hooks set PKG_CONFIG_PATH / CMAKE_PREFIX_PATH
   # automatically), and embedded FetchContent dependencies (cxxopts, doctest)
   # are pointed at their nixpkgs source trees so a plain

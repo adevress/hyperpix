@@ -13,14 +13,20 @@ small set of **`HYPERPIX_*` environment variables** read once at startup
 
 ## Build and run
 
+Build the packaged target with the flake (this runs the test suite as part of
+the build), then run the installed binary:
+
 ```sh
-nix-shell --run 'cmake -G Ninja -B build-agent . && ninja -C build-agent'
-./build-agent/hyperpix --db /var/lib/hyperpix/db serve --listen 0.0.0.0:2283
+nix build .#hyperpix
+./result/bin/hyperpix --db /var/lib/hyperpix/db serve --listen 0.0.0.0:2283
 ```
+
+Use `nix build .#hyperpix-clang` for the Clang toolchain and `nix develop` to
+enter a shell for iterative `cmake -G Ninja -B build-agent .` builds.
 
 Requirements: Linux with **io_uring** (used by dojio for I/O and by the
 `--mediadir` / `--datadir` validation), RocksDB, OpenSSL, zlib, libwebp,
-libexif, fmt and a C++20 toolchain. The `shell.nix` in the repository root provides all of them.
+libexif, fmt and a C++20 toolchain. The flake (`nix develop`) provides all of them.
 
 ## Command-line options
 

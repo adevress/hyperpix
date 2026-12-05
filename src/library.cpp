@@ -4,14 +4,14 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <ctime>
 #include <filesystem>
 #include <system_error>
 #include <unordered_set>
-#include <vector>
 
 #include <dojio/dojio.hpp>
 #include <fmt/format.h>
@@ -24,40 +24,10 @@ namespace hyperpix {
 
 namespace {
 
-/// True when `gid` is one of the process' supplementary groups.
-bool in_supplementary_group(gid_t gid) {
-  const int count = ::getgroups(0, nullptr); // C API boundary
-  if (count <= 0) {
-    return false;
-  }
-  std::vector<gid_t> groups(static_cast<std::size_t>(count));
-  if (::getgroups(count, groups.data()) != count) { // C API boundary
-    return false;
-  }
-  return std::find(groups.begin(), groups.end(), gid) != groups.end();
-}
-
-/// True when the directory mode grants this process read, write and search
-/// access (owner, group or other bits; root always passes).
-bool directory_rights_ok(const struct stat& info) {
-  if (::geteuid() == 0) { // C API boundary
-    return true;
-  }
-  mode_t granted = 0;
-  if (::geteuid() == info.st_uid) {
-    granted = static_cast<mode_t>((info.st_mode >> 6) & 7U);
-  } else if (::getegid() == info.st_gid || in_supplementary_group(info.st_gid)) {
-    granted = static_cast<mode_t>((info.st_mode >> 3) & 7U);
-  } else {
-    granted = static_cast<mode_t>(info.st_mode & 7U);
-  }
-  constexpr mode_t k_read_write_search = 7U;
-  return (granted & k_read_write_search) == k_read_write_search;
-}
-
-/// Validates, through dojio (openat + fstat + close), that `path` is a directory
-/// the process can read, write and search: an account data directory must be
-/// listable and accept new files. Returns the reason it is unusable otherwise.
+/// Validates, through dojio (openat + fstat + faccessat + close), that `path` is
+/// a directory the process can read, write and search: an account data directory
+/// must be listable and accept new files. Returns the reason it is unusable
+/// otherwise.
 VoidResult check_data_directory(const std::string& path) {
   auto engine = dojio::RingEngine::create(dojio::RingEngineOptions{.entries = 8});
   if (!engine.has_value()) {
@@ -80,6 +50,12 @@ VoidResult check_data_directory(const std::string& path) {
           if (stat.has_value()) {
             info = *stat;
             have_info = true;
+            // AT_EACCESS checks against the effective ids, AT_EMPTY_PATH uses
+            // the fd just opened: the same check the kernel performs on write.
+            if (::faccessat(fd.value(), "", R_OK | W_OK | X_OK, AT_EACCESS | AT_EMPTY_PATH) != 0) { // C API boundary
+              error = fmt::format("{} is not usable: read, write and search rights are required ({})", path,
+                                  std::strerror(errno));
+            }
           } else {
             error = fmt::format("cannot stat {}: {}", path, dojio::detail::describe(stat.error()));
           }
@@ -96,9 +72,6 @@ VoidResult check_data_directory(const std::string& path) {
   }
   if (!have_info || !S_ISDIR(info.st_mode)) {
     return tl::unexpected(fmt::format("{} is not a directory", path));
-  }
-  if (!directory_rights_ok(info)) {
-    return tl::unexpected(fmt::format("{} is not usable: read, write and search rights are required", path));
   }
   return {};
 }
