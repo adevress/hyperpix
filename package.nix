@@ -20,6 +20,7 @@
   rocksdb,
   libexif,
   libwebp,
+  vips,
   openssl,
   zlib,
   # embedded dependencies (CLI argument parsing and unit tests) whose source
@@ -103,6 +104,7 @@ stdenv.mkDerivation {
     rocksdb
     libexif
     libwebp
+    vips
     openssl
     zlib
   ];

@@ -1,7 +1,9 @@
 #pragma once
 
-/// Image inspection and thumbnail/preview generation (stb_image + libexif).
-/// This code is CPU bound and is always called from a worker thread.
+/// Image inspection and thumbnail/preview generation (libvips + libexif).
+/// Supported inputs: JPEG, JXL, HEIC/HEIF, PNG and WebP; anything else is
+/// stored as-is without derivatives. This code is CPU bound and is always
+/// called from a worker thread.
 
 #include <cstdint>
 #include <string>

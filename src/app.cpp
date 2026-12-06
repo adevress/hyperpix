@@ -930,7 +930,11 @@ HttpResponse App::route(const HttpRequest& request) {
                                    html_escape(title), human_count(assets.size()));
     if (share->type == ShareType::Asset && !assets.empty()) {
       const auto& asset = assets.front();
-      body += fmt::format(R"(<div class="viewer" style="position:relative;height:calc(100dvh - 150px);border-radius:16px;overflow:hidden"><div class="viewer-stage"><img class="viewer-media" src="/api/share/{}/original/{}" alt=""></div></div>)", share->key, asset.id);
+      // Browsers cannot render HEIC/HEIF/JXL/TIFF; serve the JPEG preview (which
+      // libvips generated at import) instead of the raw original. Videos keep
+      // the original stream.
+      const std::string variant = asset.kind == AssetKind::Video ? "original" : "preview";
+      body += fmt::format(R"(<div class="viewer" style="position:relative;height:calc(100dvh - 150px);border-radius:16px;overflow:hidden"><div class="viewer-stage"><img class="viewer-media" src="/api/share/{}/{}/{}" alt=""></div></div>)", share->key, variant, asset.id);
     } else {
       body += shared_asset_grid(assets, share->key);
     }

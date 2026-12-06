@@ -140,6 +140,11 @@ hyperpix_find_external(libwebp
   HEADER webp/decode.h
   LIBRARIES webp
 )
+hyperpix_find_external(vips
+  PKG_CONFIG vips
+  HEADER vips/vips.h
+  LIBRARIES vips
+)
 hyperpix_find_external(zlib
   PKG_CONFIG zlib
   CMAKE_PACKAGE ZLIB CMAKE_TARGETS ZLIB::ZLIB
@@ -202,9 +207,10 @@ add_library(hyperpix_core STATIC
   src/imaging.cpp
   src/render.cpp
   src/runtime.cpp
+  src/vips_runtime.cpp
   src/app.cpp
 )
-target_include_directories(hyperpix_core PUBLIC src vendor)
+target_include_directories(hyperpix_core PUBLIC src)
 target_link_libraries(hyperpix_core
   PUBLIC
     hyperpix_ext::kiwaii
@@ -214,6 +220,7 @@ target_link_libraries(hyperpix_core
     hyperpix_ext::rocksdb
     hyperpix_ext::libexif
     hyperpix_ext::libwebp
+    hyperpix_ext::vips
     hyperpix_ext::openssl
     hyperpix_ext::zlib
     Threads::Threads

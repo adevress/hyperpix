@@ -1,8 +1,9 @@
 #pragma once
 
-/// Synchronous file I/O through the POSIX C API (never iostreams). Used by the
-/// worker pool and the CLI, where no dojio engine is available. HTTP media
-/// serving uses Runtime::read_file_async (dojio) instead.
+/// Whole-file I/O through dojio (io_uring), with a POSIX C API fallback when
+/// the ring cannot be created (e.g. a restricted sandbox). Used by the worker
+/// pool and the CLI; HTTP media serving uses Runtime::read_file_async (dojio)
+/// instead.
 
 #include <string>
 #include <string_view>
