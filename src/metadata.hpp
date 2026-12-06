@@ -103,6 +103,12 @@ struct PhotoMetadata {
   void set_has_created_utc(bool value) { flags.set(k_metadata_has_created_utc, value); }
   [[nodiscard]] bool has_modified() const { return flags.test(k_metadata_has_modified); }
   void set_has_modified(bool value) { flags.set(k_metadata_has_modified, value); }
+
+  /// Capture time as milliseconds since the Unix epoch. Uses the UTC instant
+  /// when the time zone was known; otherwise the recorded wall clock is taken
+  /// as UTC so the picture keeps the local date the camera stored. Returns 0
+  /// when no capture time is available (the "Time unknown" bucket).
+  [[nodiscard]] std::int64_t created_at_ms() const;
 };
 
 /// Extracts the metadata of a picture from its raw bytes. `mime_type` is an

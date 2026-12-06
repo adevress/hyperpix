@@ -41,7 +41,7 @@ constexpr unsigned char k_map_js[] = {
 #embed "../embed/map.js"
 };
 constexpr unsigned char k_icon_svg[] = {
-#embed "../embed/icon.svg"
+#embed "../embed/hyperpix.svg"
 };
 
 template <std::size_t N> std::string_view asset_view(const unsigned char (&data)[N]) {
@@ -111,9 +111,10 @@ std::string icon(std::string_view name, std::int32_t size) {
 }
 
 std::string logo(std::int32_t size) {
-  return fmt::format(
-      R"(<svg class="logo" width="{0}" height="{0}" viewBox="100 88 591 591" aria-hidden="true"><path fill="#fa2921" d="M375.5 267.6c38.6 34.2 69.8 70.9 89.8 105.4 34.4-61.5 57.4-134.7 57.7-181.2v-1c0-68.9-68.8-95.7-128-95.7s-128 26.8-128 95.7v3.8c33 14.6 72.1 40.9 108.5 73"/><path fill="#ed79b5" d="M164.7 455.6c24.2-26.8 61.2-56 103-80.6 44.5-26.2 89-44.5 128-52.8-47.9-51.8-110.3-96.3-154.6-111l-.8-.2c-65.6-21.3-112.4 35.8-130.7 92.1-18.3 56.4-14 130 51.6 151.4z"/><path fill="#ffb400" d="M681 302.2c-18.2-56.3-65-113.5-130.6-92.2l-3.5 1.2c-3.8 36-16.6 81.3-36 125.8-20.6 47.3-45.8 88.2-72.5 118 69.2 13.7 145.9 13 190.3-1.2q.5 0 .8-.3c65.6-21.3 69.9-95 51.6-151.3"/><path fill="#1e83f7" d="M336.5 510.7c-11.1-50.4-14.8-98.4-10.7-138-64 29.5-125.6 75.2-153.2 112.7l-.5.7c-40.6 55.8-.7 118 47.2 152.7 48 34.9 119.4 53.6 159.9-2.2l2.2-3c-18.1-31.3-34.4-75.5-44.9-122.9"/><path fill="#18c249" d="M617.6 482.5c-35.4 7.6-82.4 9.3-130.7 4.7-51.4-5-98.2-16.3-134.7-32.5 8.4 70 32.8 142.7 59.9 180.6l.5.7c40.5 55.8 112 37 159.9 2.2s87.8-96.9 47.3-152.7z"/></svg>)",
-      size);
+  // The application logo is the real hyperpix.svg asset under embed/,
+  // embedded at compile time and served from /hyperpix.svg so pages reference
+  // it without duplicating the SVG in every response.
+  return fmt::format(R"(<img class="logo" src="/hyperpix.svg" width="{0}" height="{0}" alt="Hyperpix">)", size);
 }
 
 std::string shell(const Shell& sh, std::string body) {
@@ -220,7 +221,7 @@ std::string shell(const Shell& sh, std::string body) {
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <meta name="color-scheme" content="{0}">
 <title>{1} · {2}</title>
-<link rel="icon" type="image/svg+xml" href="/icon.svg">
+<link rel="icon" type="image/svg+xml" href="/hyperpix.svg">
 <link rel="stylesheet" href="/static/app.css?v=0.2.0">
 <script defer src="/static/htmx.min.js?v=0.2.0"></script>
 <script defer src="/static/app.js?v=0.2.0"></script>
@@ -260,7 +261,7 @@ std::string login_page(const Config& config, std::string_view error, std::string
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Login · {0}</title>
-<link rel="icon" type="image/svg+xml" href="/icon.svg">
+<link rel="icon" type="image/svg+xml" href="/hyperpix.svg">
 <link rel="stylesheet" href="/static/app.css?v=0.2.0">
 </head>
 <body class="auth-page">
@@ -292,7 +293,7 @@ std::string welcome_page(const Config& config, std::string_view email, std::stri
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Welcome · {0}</title>
-<link rel="icon" type="image/svg+xml" href="/icon.svg">
+<link rel="icon" type="image/svg+xml" href="/hyperpix.svg">
 <link rel="stylesheet" href="/static/app.css?v=0.2.0">
 </head>
 <body class="auth-page">
@@ -440,7 +441,9 @@ std::string asset_viewer(const Config& config, const User& user, const Asset& as
                          std::string_view next_id, bool info_open, bool is_album_context) {
   (void)config;
   (void)user;
-  const std::string title = fmt::format("{} · {}", format_long_date(asset.taken_at), format_time(asset.taken_at));
+  const std::string title = asset.taken_at > 0
+                                ? fmt::format("{} · {}", format_long_date(asset.taken_at), format_time(asset.taken_at))
+                                : std::string{"Time unknown"};
   const std::string media = asset.kind == AssetKind::Video
                                 ? fmt::format(R"(<video class="viewer-media" src="/api/assets/{}/original" controls autoplay playsinline></video>)", asset.id)
                                 : fmt::format(R"(<img class="viewer-media" src="/api/assets/{}/preview" alt="{}">)", asset.id,

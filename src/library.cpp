@@ -21,6 +21,7 @@
 #include "crypto.hpp"
 #include "file_io.hpp"
 #include "imaging.hpp"
+#include "metadata.hpp"
 
 namespace hyperpix {
 
@@ -139,21 +140,6 @@ VoidResult check_user_directories(const std::string& media_dir, const std::strin
   return {};
 }
 
-std::int64_t parse_exif_time(std::string_view value) {
-  if (value.size() < 19) {
-    return 0;
-  }
-  std::tm tm{};
-  if (std::sscanf(std::string{value}.c_str(), "%d:%d:%d %d:%d:%d", &tm.tm_year, &tm.tm_mon, &tm.tm_mday, &tm.tm_hour,
-                  &tm.tm_min, &tm.tm_sec) != 6) {
-    return 0;
-  }
-  tm.tm_year -= 1900;
-  tm.tm_mon -= 1;
-  const std::time_t seconds = timegm(&tm);
-  return static_cast<std::int64_t>(seconds) * 1000;
-}
-
 std::string base_name(std::string_view path) {
   const auto slash = path.find_last_of("/\\");
   return slash == std::string_view::npos ? std::string{path} : std::string{path.substr(slash + 1)};
@@ -190,8 +176,7 @@ void write_derived(const Config& config, const std::string& data_dir, Asset& ass
     return;
   }
   const std::string root = derived_root(config, data_dir);
-  std::error_code ignored;
-  std::filesystem::create_directories(root, ignored);
+  (void)create_directories(root);
   asset.thumbnail_path = fmt::format("{}/{}_thumb.jpg", root, asset.id);
   asset.preview_path = fmt::format("{}/{}_preview.jpg", root, asset.id);
   if (!write_file(asset.thumbnail_path, derived.thumbnail_jpeg).has_value() ||
@@ -218,15 +203,15 @@ Asset build_asset(const Config& config, Database& db, const std::string& owner_i
   asset.width = derived.info.width;
   asset.height = derived.info.height;
   asset.kind = derived.info.kind;
-  asset.taken_at = fallback_taken > 0 ? fallback_taken : now_ms();
+  // The capture time is read from the picture metadata itself (EXIF
+  // DateTimeOriginal / HEIF Exif); the file mtime is not a capture time. No
+  // capture time puts the asset in the "Time unknown" bucket.
+  const PhotoMetadata metadata = extract_metadata(bytes, mime);
+  asset.taken_at = metadata.created_at_ms();
   asset.uploaded_at = now_ms();
   asset.updated_at = asset.uploaded_at;
-  asset.exif = read_exif(bytes);
-  if (!asset.exif.date_time_original.empty()) {
-    if (const auto parsed = parse_exif_time(asset.exif.date_time_original); parsed > 0) {
-      asset.taken_at = parsed;
-    }
-  }
+  asset.exif = read_exif(bytes, mime);
+  (void)fallback_taken;
   write_derived(config, data_dir, asset, derived);
   (void)db;
   return asset;
@@ -249,8 +234,9 @@ Result<StoredAsset> store_asset_bytes(const Config& config, Database& db, const 
     return StoredAsset{.asset = *existing, .duplicate = true};
   }
   const std::string dir = media_dir.empty() ? config.originals_dir : media_dir;
-  std::error_code ignored;
-  std::filesystem::create_directories(dir, ignored);
+  if (const auto created = create_directories(dir); !created.has_value()) {
+    return tl::unexpected(created.error());
+  }
 
   std::string ext = file_extension(filename);
   if (ext.empty()) {
@@ -287,15 +273,12 @@ Result<std::uint64_t> sync_directory(const Config& config, Database& db, const U
   for (const auto& asset : db.all_assets(user.id)) {
     indexed.insert(asset.original_path);
   }
+  const auto paths = list_directory_recursive(dir);
+  if (!paths.has_value()) {
+    return tl::unexpected(paths.error());
+  }
   std::uint64_t added = 0;
-  for (const auto& entry : std::filesystem::recursive_directory_iterator(dir, error)) {
-    if (error) {
-      break;
-    }
-    if (!entry.is_regular_file()) {
-      continue;
-    }
-    const std::string path = entry.path().string();
+  for (const auto& path : *paths) {
     if (indexed.count(path) != 0) {
       continue;
     }
@@ -312,12 +295,8 @@ Result<std::uint64_t> sync_directory(const Config& config, Database& db, const U
       indexed.insert(path); // same content already indexed elsewhere
       continue;
     }
-    std::int64_t mtime = 0;
-    if (const auto write_time = std::filesystem::last_write_time(entry.path(), error); !error) {
-      mtime = std::chrono::duration_cast<std::chrono::milliseconds>(write_time.time_since_epoch()).count();
-    }
-    Asset asset =
-        build_asset(config, db, user.id, path, entry.path().filename().string(), *content, mime, mtime, user.data_dir);
+    const std::string filename = std::filesystem::path(path).filename().string();
+    Asset asset = build_asset(config, db, user.id, path, filename, *content, mime, 0, user.data_dir);
     if (db.put_asset(asset).has_value()) {
       indexed.insert(path);
       added += 1;

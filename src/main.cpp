@@ -19,6 +19,7 @@
 #include "cli.hpp"
 #include "config.hpp"
 #include "db.hpp"
+#include "file_io.hpp"
 #include "library.hpp"
 #include "runtime.hpp"
 
@@ -278,9 +279,8 @@ int main(int argc, char** argv) { // main() signature is the C runtime ABI
   hyperpix::Config config = hyperpix::load_config();
   config.db_path = cli.db_path; // --db is mandatory for every command
   if (cli.command != hyperpix::Command::Serve) {
-    std::error_code error;
-    std::filesystem::create_directories(config.originals_dir, error);
-    std::filesystem::create_directories(config.thumbs_dir, error);
+    (void)hyperpix::create_directories(config.originals_dir);
+    (void)hyperpix::create_directories(config.thumbs_dir);
   }
 
   hyperpix::Database db{config.db_path};

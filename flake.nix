@@ -13,9 +13,9 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-25.11";
-    # dojio 0.4.0 release commit (same revision used by kiwaii's packaging branch)
+    # dojio 0.5.0 release commit (same revision used by kiwaii's packaging branch)
     dojio = {
-      url = "github:radiostreams/dojio/ca0e0cb86e1f5a86262a8630056da16a7ede6671";
+      url = "github:radiostreams/dojio/c8e001377dca83b2cd88a8bb42709b5e334f1bae";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # kiwaii "packaging" branch

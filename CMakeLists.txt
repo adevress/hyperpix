@@ -250,7 +250,7 @@ set(HYPERPIX_EMBED_ASSETS
   ${PROJECT_SOURCE_DIR}/embed/MarkerCluster.css
   ${PROJECT_SOURCE_DIR}/embed/MarkerCluster.Default.css
   ${PROJECT_SOURCE_DIR}/embed/map.js
-  ${PROJECT_SOURCE_DIR}/embed/icon.svg
+  ${PROJECT_SOURCE_DIR}/embed/hyperpix.svg
 )
 set_source_files_properties(${HYPERPIX_EMBED_ASSETS} PROPERTIES HEADER_FILE_ONLY TRUE)
 target_sources(hyperpix_core PRIVATE ${HYPERPIX_EMBED_ASSETS})

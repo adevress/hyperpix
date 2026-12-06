@@ -62,7 +62,7 @@ Throughout this document:
 ## Primitive value encoding
 
 Every record value begins with a **1-byte schema version** (`k_schema_version`,
-currently `2`) followed by fields in a fixed order. There is no field tag and no
+currently `4`) followed by fields in a fixed order. There is no field tag and no
 padding; decoding must consume exactly the whole value (`at_end()`), otherwise
 the record is rejected as corrupt.
 
@@ -104,7 +104,7 @@ while **key ranks** (`inv`) use big-endian. Counter values (see
 
 | # | Field | Encoding | Notes |
 | --- | --- | --- | --- |
-| 0 | version | `u8` | `2` |
+| 0 | version | `u8` | `4` |
 | 1 | `id` | `str` | |
 | 2 | `owner_id` | `str` | User id. |
 | 3 | `original_name` | `str` | |
@@ -116,7 +116,7 @@ while **key ranks** (`inv`) use big-endian. Counter values (see
 | 9 | `file_size` | `u64` | bytes |
 | 10 | `width` | `i32` | |
 | 11 | `height` | `i32` | |
-| 12 | `taken_at` | `i64` | ms; **timeline sort key**. |
+| 12 | `taken_at` | `i64` | ms; **timeline sort key**, `0` = capture time unknown (the “Time unknown” bucket). |
 | 13 | `uploaded_at` | `i64` | ms |
 | 14 | `updated_at` | `i64` | ms; used by trash expiry. |
 | 15 | `flags` | `u8` | See [flag bits](#flag-bits). |
@@ -144,6 +144,7 @@ Embedded `exif` (field 17), in order:
 | `country` | `str` |
 | `description` | `str` |
 | `date_time_original` | `str` |
+| `gps_valid` | `bool` | Present for **version ≥ 4**; distinguishes a real (0, 0) GPS point from “no location”. |
 
 ### Album — value of `al:<id>`
 

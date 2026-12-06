@@ -33,10 +33,10 @@
 let
   inherit (pkgs) lib;
 
-  # Upstream dojio 0.4.0 release commit (same revision pinned by kiwaii).
+  # Upstream dojio 0.5.0 release commit (same revision pinned by kiwaii).
   dojio_src = builtins.fetchTarball {
-    url = "https://github.com/radiostreams/dojio/archive/ca0e0cb86e1f5a86262a8630056da16a7ede6671.tar.gz";
-    sha256 = "sha256-UAEs7eAJd9xdOuMfLiMJKPQU0cBdy4zKgTCuGeM311Q=";
+    url = "https://github.com/radiostreams/dojio/archive/c8e001377dca83b2cd88a8bb42709b5e334f1bae.tar.gz";
+    sha256 = "sha256-WUnp+9T3v/7xq9k3sQbkFIS4hqaOojzCR3HRBbktksc=";
   };
 
   # Upstream kiwaii "packaging" branch commit (same revision locked in flake.lock).

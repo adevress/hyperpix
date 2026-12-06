@@ -94,6 +94,9 @@ std::string format_compact_date(std::int64_t epoch_ms) {
 }
 
 std::string day_label(std::int64_t epoch_ms) {
+  if (epoch_ms <= 0) {
+    return "Time unknown";
+  }
   const std::int64_t today = day_number(now_ms());
   const std::int64_t day = day_number(epoch_ms);
   if (day == today) {

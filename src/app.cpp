@@ -205,7 +205,7 @@ std::string map_markers_json(Database& db, const User& user) {
   std::string out = "[";
   bool first = true;
   for (const auto& asset : db.all_assets(user.id)) {
-    if (asset.trashed() || (asset.exif.latitude == 0.0 && asset.exif.longitude == 0.0)) {
+    if (asset.trashed() || (!asset.exif.gps_valid && asset.exif.latitude == 0.0 && asset.exif.longitude == 0.0)) {
       continue;
     }
     if (!first) {
@@ -256,9 +256,8 @@ HttpResponse upload_assets(const Config& config, Database& db, App::Jobs& jobs, 
     return HttpResponse::text(400, "invalid multipart body\n");
   }
   std::vector<std::string> results;
-  std::error_code error;
-  std::filesystem::create_directories(config.originals_dir, error);
-  std::filesystem::create_directories(config.thumbs_dir, error);
+  (void)create_directories(config.originals_dir);
+  (void)create_directories(config.thumbs_dir);
   for (const auto& part : form->parts) {
     const auto filename = part.filename();
     if (!filename.has_value() || part.data.empty()) {
@@ -557,9 +556,8 @@ void App::seed_demo() {
   // instance-wide ones for legacy accounts that predate the two-directory model.
   const std::string media_dir = admin.media_dir.empty() ? config_.originals_dir : admin.media_dir;
   const std::string data_root = admin.data_dir.empty() ? config_.thumbs_dir : fmt::format("{}/thumbs", admin.data_dir);
-  std::error_code error;
-  std::filesystem::create_directories(media_dir, error);
-  std::filesystem::create_directories(data_root, error);
+  (void)create_directories(media_dir);
+  (void)create_directories(data_root);
   struct DemoSpec {
     std::string_view make;
     std::string_view model;
@@ -616,6 +614,7 @@ void App::seed_demo() {
     asset.exif.country = spec.country;
     asset.exif.latitude = spec.lat;
     asset.exif.longitude = spec.lon;
+    asset.exif.gps_valid = true;
     asset.exif.lens = "24-70mm F2.8";
     asset.exif.f_number = 2.8 + static_cast<double>(i % 5) * 0.4;
     asset.exif.iso = 100 + static_cast<std::int32_t>(i % 6) * 100;
@@ -715,7 +714,9 @@ HttpResponse App::route(const HttpRequest& request) {
     response.headers.emplace_back("cache-control", "no-store");
     return response;
   }
-  if (method == "GET" && path == "/icon.svg") {
+  // The application logo is the real embed/hyperpix.svg asset. /icon.svg is
+  // kept as an alias so existing bookmarks and favicon caches keep working.
+  if (method == "GET" && (path == "/hyperpix.svg" || path == "/icon.svg")) {
     HttpResponse response;
     response.status = 200;
     response.content_type = "image/svg+xml";
@@ -1009,7 +1010,8 @@ HttpResponse App::route(const HttpRequest& request) {
     if (!asset.has_value() || asset->owner_id != user.id) {
       return HttpResponse::text(404, "asset not found\n");
     }
-    const bool has_location = !(asset->exif.latitude == 0.0 && asset->exif.longitude == 0.0);
+    const bool has_location =
+        asset->exif.gps_valid || asset->exif.latitude != 0.0 || asset->exif.longitude != 0.0;
     const std::string clear_button =
         has_location ? R"(<button class="btn danger" type="submit" name="clear" value="1">Remove location</button>)" : std::string{};
     const std::string form = fmt::format(
@@ -1029,6 +1031,7 @@ HttpResponse App::route(const HttpRequest& request) {
     if (form.count("clear") != 0) {
       updated.exif.latitude = 0.0;
       updated.exif.longitude = 0.0;
+      updated.exif.gps_valid = false;
       updated.exif.city.clear();
       updated.exif.country.clear();
     } else {
@@ -1045,6 +1048,7 @@ HttpResponse App::route(const HttpRequest& request) {
       }
       updated.exif.latitude = lat;
       updated.exif.longitude = lon;
+      updated.exif.gps_valid = true;
       if (form.count("city") != 0) {
         updated.exif.city = form.at("city");
       }
@@ -1456,7 +1460,7 @@ HttpResponse App::route(const HttpRequest& request) {
     std::unordered_map<std::string, std::uint64_t> places;
     std::uint64_t located = 0;
     for (const auto& asset : assets) {
-      if (asset.trashed() || (asset.exif.latitude == 0.0 && asset.exif.longitude == 0.0)) {
+      if (asset.trashed() || (!asset.exif.gps_valid && asset.exif.latitude == 0.0 && asset.exif.longitude == 0.0)) {
         continue;
       }
       located += 1;
@@ -1482,6 +1486,9 @@ HttpResponse App::route(const HttpRequest& request) {
     const auto assets = db_.all_assets(user.id);
     std::map<std::int32_t, std::vector<Asset>> by_year;
     for (const auto& asset : assets) {
+      if (asset.taken_at <= 0) {
+        continue; // the "Time unknown" bucket has no place in memories
+      }
       const auto dt = to_datetime(asset.taken_at);
       if (dt.month == now.month && dt.day == now.day) {
         by_year[dt.year].push_back(asset);

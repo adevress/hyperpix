@@ -42,6 +42,9 @@ struct Exif {
   std::string country;
   std::string description;
   std::string date_time_original;
+  /// True when the EXIF block carried a GPS position: (0, 0) is a real point
+  /// in the Atlantic and must not be confused with "no location".
+  bool gps_valid = false;
 };
 
 struct User {

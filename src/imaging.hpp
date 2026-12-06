@@ -30,9 +30,10 @@ struct DerivedImages {
 /// a zero dimension (the asset is still stored and downloadable).
 [[nodiscard]] DerivedImages derive_images(std::string_view bytes, std::string_view mime_type);
 
-/// Reads the common EXIF fields (camera, exposure, GPS). Returns an empty
-/// structure when the payload carries no EXIF block.
-[[nodiscard]] Exif read_exif(std::string_view bytes);
+/// Reads the common EXIF fields (camera, exposure, capture time, GPS). `mime_type`
+/// is only a hint: the container is detected from the payload itself. Returns an
+/// empty structure when the payload carries no EXIF block.
+[[nodiscard]] Exif read_exif(std::string_view bytes, std::string_view mime_type = {});
 
 /// Renders a deterministic synthetic JPEG used to seed the demo library.
 [[nodiscard]] std::string render_demo_jpeg(std::uint32_t width, std::uint32_t height, std::uint32_t seed);

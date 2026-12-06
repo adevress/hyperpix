@@ -1,22 +1,16 @@
 #include "imaging.hpp"
 
+#include "metadata.hpp"
 #include "util.hpp"
 #include "vips_runtime.hpp"
 
 #include <algorithm>
 #include <array>
-#include <charconv>
 #include <cmath>
-#include <cstring>
-#include <ctime>
 #include <memory>
 #include <string>
-#include <system_error>
 #include <vector>
 
-#include <libexif/exif-data.h>
-#include <libexif/exif-entry.h>
-#include <libexif/exif-tag.h>
 #include <vips/vips.h>
 
 #include <fmt/format.h>
@@ -120,77 +114,6 @@ using VipsImagePtr = std::unique_ptr<VipsImage, VipsImageDeleter>;
   return output;
 }
 
-std::string exif_tag(ExifData* data, ExifTag tag) {
-  if (data == nullptr) {
-    return {};
-  }
-  ExifEntry* entry = exif_data_get_entry(data, tag);
-  if (entry == nullptr) {
-    return {};
-  }
-  std::array<char, 256> buffer{};
-  exif_entry_get_value(entry, buffer.data(), static_cast<unsigned int>(buffer.size()));
-  const char* text = buffer.data();
-  return trim(text);
-}
-
-double parse_double(std::string_view text) {
-  double value = 0.0;
-  const auto result = std::from_chars(text.data(), text.data() + text.size(), value);
-  if (result.ec != std::errc{} || result.ptr != text.data() + text.size()) {
-    return 0.0;
-  }
-  return value;
-}
-
-std::int32_t parse_int(std::string_view text) {
-  std::int32_t value = 0;
-  const auto result = std::from_chars(text.data(), text.data() + text.size(), value);
-  if (result.ec != std::errc{} || result.ptr != text.data() + text.size()) {
-    return 0;
-  }
-  return value;
-}
-
-double parse_rational(std::string_view text) {
-  const auto slash = text.find('/');
-  if (slash == std::string_view::npos) {
-    return parse_double(text);
-  }
-  const double numerator = parse_double(text.substr(0, slash));
-  const double denominator = parse_double(text.substr(slash + 1));
-  return denominator == 0.0 ? 0.0 : numerator / denominator;
-}
-
-double gps_coordinate(ExifData* data, ExifTag tag, ExifTag ref_tag, const char* positive, const char* negative) {
-  const std::string value = exif_tag(data, tag);
-  if (value.empty()) {
-    return 0.0;
-  }
-  double degrees = 0.0;
-  double minutes = 0.0;
-  double seconds = 0.0;
-  const auto parts = split(value, ',');
-  if (!parts.empty()) {
-    degrees = parse_rational(parts[0]);
-  }
-  if (parts.size() > 1) {
-    minutes = parse_rational(parts[1]);
-  }
-  if (parts.size() > 2) {
-    seconds = parse_rational(parts[2]);
-  }
-  double coordinate = degrees + minutes / 60.0 + seconds / 3600.0;
-  const std::string ref = to_lower(exif_tag(data, ref_tag));
-  if (ref.find(negative) != std::string::npos) {
-    coordinate = -coordinate;
-  } else if (ref.empty() && value.find(negative) != std::string::npos) {
-    coordinate = -coordinate;
-  }
-  (void)positive;
-  return coordinate;
-}
-
 void hsv_to_rgb(double h, double s, double v, std::uint8_t* rgb) {
   h = std::fmod(h, 360.0);
   const double c = v * s;
@@ -263,36 +186,26 @@ DerivedImages derive_images(std::string_view bytes, std::string_view mime_type) 
   return result;
 }
 
-Exif read_exif(std::string_view bytes) {
+Exif read_exif(std::string_view bytes, std::string_view mime_type) {
+  // The metadata extractor is the single source of truth for EXIF: it handles
+  // JPEG APP1 and HEIC/HEIF Exif items, the capture time zone and GPS. Map its
+  // value-oriented result onto the persisted asset fields.
+  const PhotoMetadata metadata = extract_metadata(bytes, mime_type);
   Exif result;
-  ExifData* data = exif_data_new_from_data(reinterpret_cast<const unsigned char*>(bytes.data()),
-                                           static_cast<unsigned int>(bytes.size()));
-  if (data == nullptr) {
-    return result;
+  result.make = metadata.make;
+  result.model = metadata.model;
+  result.lens = metadata.lens;
+  result.software = metadata.software;
+  result.exposure_time = metadata.shutter_speed;
+  result.f_number = metadata.f_number;
+  result.focal_length = metadata.focal_length_mm;
+  result.iso = metadata.iso;
+  result.latitude = metadata.gps.latitude;
+  result.longitude = metadata.gps.longitude;
+  result.gps_valid = metadata.gps.valid;
+  if (metadata.has_created()) {
+    result.date_time_original = metadata.created_at;
   }
-  result.make = exif_tag(data, EXIF_TAG_MAKE);
-  result.model = exif_tag(data, EXIF_TAG_MODEL);
-  result.lens = exif_tag(data, EXIF_TAG_LENS_MODEL);
-  result.software = exif_tag(data, EXIF_TAG_SOFTWARE);
-  result.exposure_time = exif_tag(data, EXIF_TAG_EXPOSURE_TIME);
-  const std::string fnumber = exif_tag(data, EXIF_TAG_FNUMBER);
-  if (!fnumber.empty()) {
-    result.f_number = parse_rational(fnumber);
-  }
-  const std::string focal = exif_tag(data, EXIF_TAG_FOCAL_LENGTH);
-  if (!focal.empty()) {
-    result.focal_length = parse_rational(focal);
-  }
-  const std::string iso = exif_tag(data, EXIF_TAG_ISO_SPEED_RATINGS);
-  if (!iso.empty()) {
-    result.iso = parse_int(iso);
-  }
-  result.latitude = gps_coordinate(data, static_cast<ExifTag>(EXIF_TAG_GPS_LATITUDE),
-                                   static_cast<ExifTag>(EXIF_TAG_GPS_LATITUDE_REF), "N", "S");
-  result.longitude = gps_coordinate(data, static_cast<ExifTag>(EXIF_TAG_GPS_LONGITUDE),
-                                    static_cast<ExifTag>(EXIF_TAG_GPS_LONGITUDE_REF), "E", "W");
-  result.date_time_original = exif_tag(data, EXIF_TAG_DATE_TIME_ORIGINAL);
-  exif_data_unref(data);
   return result;
 }
 

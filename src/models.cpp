@@ -8,7 +8,7 @@ namespace hyperpix {
 
 namespace {
 
-constexpr std::uint8_t k_schema_version = 3;
+constexpr std::uint8_t k_schema_version = 4;
 
 class Encoder {
 public:
@@ -163,9 +163,10 @@ void encode_exif(Encoder& out, const Exif& exif) {
   out.str(exif.country);
   out.str(exif.description);
   out.str(exif.date_time_original);
+  out.boolean(exif.gps_valid);
 }
 
-void decode_exif(Decoder& in, Exif& exif) {
+void decode_exif(Decoder& in, Exif& exif, std::uint8_t version) {
   in.str(exif.make);
   in.str(exif.model);
   in.str(exif.lens);
@@ -180,6 +181,9 @@ void decode_exif(Decoder& in, Exif& exif) {
   in.str(exif.country);
   in.str(exif.description);
   in.str(exif.date_time_original);
+  if (version >= 4) {
+    in.boolean(exif.gps_valid);
+  }
 }
 
 /// Reads the schema version byte and accepts any known version (older records
@@ -268,7 +272,6 @@ tl::expected<Asset, DecodeError> decode_asset(std::string_view data) {
   if (!read_version(in, version, "asset")) {
     return tl::unexpected("unsupported asset record");
   }
-  (void)version;
   Asset value;
   in.str(value.id);
   in.str(value.owner_id);
@@ -288,7 +291,7 @@ tl::expected<Asset, DecodeError> decode_asset(std::string_view data) {
   std::uint8_t kind = 0;
   in.u8(kind);
   value.kind = static_cast<AssetKind>(kind);
-  decode_exif(in, value.exif);
+  decode_exif(in, value.exif, version);
   in.str(value.description);
   in.i32(value.rating);
   in.strings(value.tags);

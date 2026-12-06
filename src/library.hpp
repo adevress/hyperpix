@@ -26,8 +26,9 @@ struct StoredAsset {
 
 /// Stores one uploaded file. When media_dir is not empty the file is written
 /// there, otherwise into the managed originals directory. Derived images go
-/// into data_dir (the account's internal directory). `fallback_taken` is used
-/// when the payload carries no EXIF date (0 means "now").
+/// into data_dir (the account's internal directory). `fallback_taken` is kept
+/// for API compatibility and ignored: the capture time always comes from the
+/// picture metadata, or is 0 (the "Time unknown" bucket).
 [[nodiscard]] Result<StoredAsset> store_asset_bytes(const Config& config, Database& db, const std::string& owner_id,
                                                     const std::string& media_dir, const std::string& data_dir,
                                                     const std::string& filename, std::string_view bytes,

@@ -8,6 +8,8 @@
 
 #include <fmt/format.h>
 
+#include "file_io.hpp"
+
 namespace hyperpix {
 
 namespace {
@@ -59,8 +61,7 @@ Database::Database(std::string path) : path_(std::move(path)) {}
 Database::~Database() { close(); }
 
 VoidResult Database::open() {
-  std::error_code error;
-  std::filesystem::create_directories(path_, error);
+  (void)create_directories(path_);
   rocksdb::Options options;
   options.create_if_missing = true;
   options.OptimizeForPointLookup(64);

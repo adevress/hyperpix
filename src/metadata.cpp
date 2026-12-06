@@ -804,6 +804,20 @@ std::string FocusDistance::format() const {
   return fmt::format("{:.2f} - {:.2f} m", min_meters, max_meters);
 }
 
+std::int64_t PhotoMetadata::created_at_ms() const {
+  if (!has_created()) {
+    return 0;
+  }
+  if (has_created_utc()) {
+    return created_utc_ms;
+  }
+  WallTime wall{};
+  if (!parse_wall_time(created_at, wall)) {
+    return 0;
+  }
+  return wall_time_epoch(wall) * 1000;
+}
+
 PhotoMetadata extract_metadata(std::string_view bytes, std::string_view mime_type) {
   PhotoMetadata result;
   if (bytes.empty()) {
