@@ -44,7 +44,7 @@ inline Config config_for(const TempDir& dir) {
   config.db_path = dir.path + "/db";
   config.originals_dir = dir.path + "/originals";
   config.thumbs_dir = dir.path + "/thumbs";
-  config.seed_demo = false;
+  config.set_seed_demo(false);
   std::error_code error;
   std::filesystem::create_directories(config.originals_dir, error);
   std::filesystem::create_directories(config.thumbs_dir, error);

@@ -30,7 +30,7 @@ std::string cli_usage() {
       "  user list                 list accounts\n";
 }
 
-Result<CliOptions> parse_cli(int argc, char** argv) {
+Result<CliOptions> parse_cli(std::int32_t argc, char** argv) {
   cxxopts::Options options("hyperpix", "Hyperpix self-hosted photo library");
   options.add_options()
       ("command", "subcommand", cxxopts::value<std::string>())
@@ -47,7 +47,7 @@ Result<CliOptions> parse_cli(int argc, char** argv) {
 
   cxxopts::ParseResult result;
   try {
-    result = options.parse(argc, argv);
+    result = options.parse(static_cast<int>(argc), argv); // C API boundary: cxxopts takes an int
   } catch (const std::exception& error) {
     return tl::unexpected(fmt::format("{}\n{}", error.what(), cli_usage()));
   }

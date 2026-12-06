@@ -456,15 +456,23 @@ std::string asset_viewer(const Config& config, const User& user, const Asset& as
   const std::string exif_rows = [&]() {
     std::string rows;
     const auto row = [&](std::string_view label, const std::string& value) {
-      if (value.empty()) return;
+      if (value.empty()) {
+        return;
+      }
       rows += fmt::format(R"(<div class="info-row"><span>{}</span><b>{}</b></div>)", html_escape(label), html_escape(value));
     };
     row("Camera", fmt::format("{} {}", asset.exif.make, asset.exif.model));
     row("Lens", asset.exif.lens);
     row("Exposure", asset.exif.exposure_time);
-    if (asset.exif.f_number > 0.0) row("Aperture", fmt::format("f/{:.1f}", asset.exif.f_number));
-    if (asset.exif.iso > 0) row("ISO", fmt::format("{}", asset.exif.iso));
-    if (asset.exif.focal_length > 0.0) row("Focal length", fmt::format("{:.0f} mm", asset.exif.focal_length));
+    if (asset.exif.f_number > 0.0) {
+      row("Aperture", fmt::format("f/{:.1f}", asset.exif.f_number));
+    }
+    if (asset.exif.iso > 0) {
+      row("ISO", fmt::format("{}", asset.exif.iso));
+    }
+    if (asset.exif.focal_length > 0.0) {
+      row("Focal length", fmt::format("{:.0f} mm", asset.exif.focal_length));
+    }
     row("Dimensions", fmt::format("{} × {} · {}", asset.width, asset.height, human_size(asset.file_size)));
     row("File name", asset.original_name);
     return rows;

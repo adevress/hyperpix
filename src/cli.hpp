@@ -25,7 +25,7 @@ struct CliOptions {
 };
 
 /// Parses argv. On error returns the message (already suitable for stderr).
-[[nodiscard]] Result<CliOptions> parse_cli(int argc, char** argv);
+[[nodiscard]] Result<CliOptions> parse_cli(std::int32_t argc, char** argv);
 /// Usage text printed for help/errors.
 [[nodiscard]] std::string cli_usage();
 

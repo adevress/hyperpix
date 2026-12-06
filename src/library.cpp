@@ -4,12 +4,14 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <bitset>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <memory_resource>
 #include <system_error>
 #include <unordered_set>
 
@@ -24,6 +26,24 @@ namespace hyperpix {
 
 namespace {
 
+/// DirectoryCheck boolean bit positions (one bitset, no parallel booleans).
+constexpr std::uint8_t k_directory_done = 0;
+constexpr std::uint8_t k_directory_have_info = 1;
+
+/// Result of the dojio directory inspection, shared by value between the
+/// openat/fstat/close callbacks (Dojio usage guideline #1: no reference
+/// captures in callbacks).
+struct DirectoryCheck {
+  std::bitset<2> flags;
+  struct stat info {};
+  std::string error;
+
+  [[nodiscard]] bool done() const { return flags.test(k_directory_done); }
+  void set_done(bool value) { flags.set(k_directory_done, value); }
+  [[nodiscard]] bool have_info() const { return flags.test(k_directory_have_info); }
+  void set_have_info(bool value) { flags.set(k_directory_have_info, value); }
+};
+
 /// Validates, through dojio (openat + fstat + faccessat + close), that `path` is
 /// a directory the process can read, write and search: an account data directory
 /// must be listable and accept new files. Returns the reason it is unusable
@@ -33,44 +53,44 @@ VoidResult check_data_directory(const std::string& path) {
   if (!engine.has_value()) {
     return tl::unexpected(fmt::format("cannot inspect {}: {}", path, engine.error().message));
   }
-  bool done = false;
-  std::string error;
-  bool have_info = false;
-  struct stat info{};
+  dojio::SharedValue<DirectoryCheck> state =
+      dojio::SharedValue<DirectoryCheck>::make(std::pmr::new_delete_resource());
   (**engine).submit(
       dojio::open_at(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC),
-      [&](dojio::RingEngine& ring, dojio::Result<dojio::OpenAtResult> opened) {
+      [state, path](dojio::RingEngine& ring, dojio::Result<dojio::OpenAtResult> opened) {
         if (!opened.has_value()) {
-          error = fmt::format("{} is not a readable directory: {}", path, dojio::detail::describe(opened.error()));
-          done = true;
+          state->error =
+              fmt::format("{} is not a readable directory: {}", path, dojio::detail::describe(opened.error()));
+          state->set_done(true);
           return;
         }
         const dojio::FileDescriptor fd = opened->fd;
-        ring.submit(dojio::fstat(fd), [&, fd](dojio::RingEngine& ring2, dojio::Result<dojio::FstatResult> stat) {
+        ring.submit(dojio::fstat(fd), [state, fd, path](dojio::RingEngine& ring2,
+                                                        dojio::Result<dojio::FstatResult> stat) {
           if (stat.has_value()) {
-            info = *stat;
-            have_info = true;
+            state->info = *stat;
+            state->set_have_info(true);
             // AT_EACCESS checks against the effective ids, AT_EMPTY_PATH uses
             // the fd just opened: the same check the kernel performs on write.
             if (::faccessat(fd.value(), "", R_OK | W_OK | X_OK, AT_EACCESS | AT_EMPTY_PATH) != 0) { // C API boundary
-              error = fmt::format("{} is not usable: read, write and search rights are required ({})", path,
-                                  std::strerror(errno));
+              state->error = fmt::format("{} is not usable: read, write and search rights are required ({})", path,
+                                         std::strerror(errno));
             }
           } else {
-            error = fmt::format("cannot stat {}: {}", path, dojio::detail::describe(stat.error()));
+            state->error = fmt::format("cannot stat {}: {}", path, dojio::detail::describe(stat.error()));
           }
           ring2.submit(dojio::close(fd),
-                       [&](dojio::RingEngine&, dojio::Result<dojio::CloseResult>) { done = true; });
+                       [state](dojio::RingEngine&, dojio::Result<dojio::CloseResult>) { state->set_done(true); });
         });
       });
   (**engine).process(dojio::RingEngine::ProcessMode::Batch);
-  if (!done) {
+  if (!state->done()) {
     return tl::unexpected(fmt::format("cannot inspect {}: io_uring did not complete", path));
   }
-  if (!error.empty()) {
-    return tl::unexpected(std::move(error));
+  if (!state->error.empty()) {
+    return tl::unexpected(std::move(state->error));
   }
-  if (!have_info || !S_ISDIR(info.st_mode)) {
+  if (!state->have_info() || !S_ISDIR(state->info.st_mode)) {
     return tl::unexpected(fmt::format("{} is not a directory", path));
   }
   return {};

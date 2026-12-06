@@ -92,7 +92,9 @@ TEST_CASE("db: timeline ordering and cursor pagination") {
   std::uint64_t pages = 0;
   for (;;) {
     const auto page = db->assets(user.id, AssetView::Active, cursor, 7);
-    if (page.empty()) break;
+    if (page.empty()) {
+      break;
+    }
     pages += 1;
     for (const auto& asset : page) {
       CHECK(seen.insert(asset.id).second);      // no duplicates across pages
@@ -100,7 +102,9 @@ TEST_CASE("db: timeline ordering and cursor pagination") {
       previous_taken = asset.taken_at;
     }
     cursor = page.back().id;
-    if (page.size() < 7) break;
+    if (page.size() < 7) {
+      break;
+    }
   }
   CHECK(seen.size() == 30);
   CHECK(pages == 5); // 7 * 4 + 2

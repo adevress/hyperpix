@@ -47,8 +47,8 @@ Config load_config() {
   config.max_upload_bytes = static_cast<std::uint64_t>(env_int("HYPERPIX_MAX_UPLOAD", static_cast<std::int64_t>(config.max_upload_bytes)));
   config.trash_retention_days = env_int("HYPERPIX_TRASH_DAYS", config.trash_retention_days);
   config.rescan_interval_seconds = env_int("HYPERPIX_RESCAN_INTERVAL", config.rescan_interval_seconds);
-  config.seed_demo = env_bool("HYPERPIX_SEED_DEMO", config.seed_demo);
-  config.registration_enabled = env_bool("HYPERPIX_REGISTRATION", config.registration_enabled);
+  config.set_seed_demo(env_bool("HYPERPIX_SEED_DEMO", config.seed_demo()));
+  config.set_registration_enabled(env_bool("HYPERPIX_REGISTRATION", config.registration_enabled()));
   config.instance_name = env_string("HYPERPIX_INSTANCE_NAME", config.instance_name);
   config.map_tile_url = env_string("HYPERPIX_MAP_TILE_URL", config.map_tile_url);
   config.map_attribution = env_string("HYPERPIX_MAP_ATTRIBUTION", config.map_attribution);

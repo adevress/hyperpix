@@ -5,7 +5,6 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
-#include <functional>
 #include <optional>
 #include <thread>
 #include <vector>
@@ -27,7 +26,7 @@ namespace {
 
 std::atomic<bool> g_stop{false};
 
-void on_signal(int) { g_stop.store(true); }
+void on_signal(int) { g_stop.store(true); } // C API boundary: signal handler signature
 
 /// Parses a `HOST:PORT` (or `:PORT` / `PORT`) listen value.
 hyperpix::Result<dojio::Ipv4Endpoint> parse_listen(std::string_view value) {
@@ -53,18 +52,85 @@ hyperpix::Result<dojio::Ipv4Endpoint> parse_listen(std::string_view value) {
   return *endpoint;
 }
 
+/// Long-lived state shared by the watchdog timer and the periodic rescan. It is
+/// declared before the HttpServer so it outlives the server's shutdown drain:
+/// a cancelled rescan timer's callback still runs during that drain and writes
+/// rescan_timer. Runtime::disarm() joins the worker pool before this goes away.
+struct ServerContext {
+  const hyperpix::Config& config;
+  hyperpix::Database& db;
+  hyperpix::Runtime& runtime;
+  dojio::RingEngine& engine;
+  kiwaii::http::HttpServer* server = nullptr;
+  dojio::OperationId rescan_timer{dojio::k_invalid_operation_id};
+  bool stopping = false;
+
+  /// Polls the stop flag every 200 ms and stops the server on a signal.
+  void watch() {
+    if (g_stop.load() || stopping) {
+      if (server != nullptr) {
+        server->stop();
+      }
+      return;
+    }
+    engine.submit(dojio::Timer{std::chrono::milliseconds{200}},
+                  [this](dojio::RingEngine&, dojio::Result<dojio::TimeoutResult>) { watch(); });
+  }
+
+  /// Re-arms the rescan timer once a scan has completed (or failed), so two
+  /// scans never overlap and the effective period is max(interval, scan time).
+  void arm_rescan(std::int64_t delay_seconds) {
+    if (g_stop.load() || stopping || config.rescan_interval_seconds <= 0) {
+      return;
+    }
+    rescan_timer = engine.submit(dojio::Timer{std::chrono::seconds{delay_seconds}},
+                                 [this](dojio::RingEngine&, dojio::Result<dojio::TimeoutResult>) {
+                                   rescan_timer = dojio::k_invalid_operation_id;
+                                   if (g_stop.load() || stopping) {
+                                     return;
+                                   }
+                                   scan_accounts();
+                                 });
+  }
+
+  /// Re-scans every account's media directory on the worker pool (a large
+  /// collection must not block the event loop).
+  void scan_accounts() {
+    runtime.submit([this]() {
+      std::uint64_t added = 0;
+      std::uint64_t accounts = 0;
+      for (const auto& user : db.users()) {
+        if (user.media_dir.empty()) {
+          continue;
+        }
+        accounts += 1;
+        if (const auto indexed = hyperpix::sync_library(config, db, user); indexed.has_value()) {
+          added += *indexed;
+        } else {
+          fmt::print(stderr, "hyperpix: rescan of {} failed: {}\n", user.media_dir, indexed.error());
+        }
+      }
+      if (added > 0) {
+        fmt::print(stderr, "hyperpix: rescan indexed {} new file(s) across {} account(s)\n", added, accounts);
+      }
+      // Re-arm the timer on the event-loop thread, now that the scan is over.
+      runtime.post([this, interval = config.rescan_interval_seconds]() { arm_rescan(interval); });
+    });
+  }
+};
+
 /// Runs one engine + server per listen endpoint (each engine has its own
 /// worker pool but shares the RocksDB store), until a signal stops them.
-int run_server(const hyperpix::Config& config, hyperpix::Database& db,
-               const std::vector<dojio::Ipv4Endpoint>& endpoints) {
+std::int32_t run_server(const hyperpix::Config& config, hyperpix::Database& db,
+                        const std::vector<dojio::Ipv4Endpoint>& endpoints) {
   std::atomic<bool> failed{false};
   std::vector<std::thread> threads;
   threads.reserve(endpoints.size());
-  for (std::size_t index = 0; index < endpoints.size(); index += 1) {
+  for (std::uint64_t index = 0; index < endpoints.size(); index += 1) {
     // The periodic rescan is armed by a single listener only, so several
     // --listen addresses never run overlapping scans of the same collection.
     const bool primary = index == 0;
-    const dojio::Ipv4Endpoint endpoint = endpoints[index];
+    const dojio::Ipv4Endpoint endpoint = endpoints[static_cast<std::size_t>(index)];
     threads.emplace_back([&config, &db, &failed, endpoint, primary]() {
       auto engine = dojio::RingEngine::create(dojio::RingEngineOptions{.entries = 4096});
       if (!engine.has_value()) {
@@ -78,6 +144,7 @@ int run_server(const hyperpix::Config& config, hyperpix::Database& db,
         return;
       }
       hyperpix::App app{config, db, runtime};
+      ServerContext context{config, db, runtime, **engine};
 
       kiwaii::http::ServerOptions options;
       options.server_name = "hyperpix/0.1";
@@ -100,63 +167,11 @@ int run_server(const hyperpix::Config& config, hyperpix::Database& db,
         failed.store(true);
         return;
       }
+      context.server = &server;
       runtime.arm();
-
-      std::function<void()> watch = [&]() {
-        if (g_stop.load()) {
-          server.stop();
-          return;
-        }
-        (**engine).submit(dojio::Timer{std::chrono::milliseconds{200}},
-                          [&](dojio::RingEngine&, dojio::Result<dojio::TimeoutResult>) { watch(); });
-      };
-      watch();
-
-      // Re-scan every account's media directory. The scan can take a long time
-      // on a large collection, so it always runs on the worker pool. The first
-      // scan starts right away (deferred, so it never delays startup) and the
-      // timer is only re-armed once a scan has completed (or failed): two scans
-      // never overlap, and the effective period is max(interval, scan time).
-      std::function<void(std::int64_t)> arm_rescan; // forward declaration
-      dojio::OperationId rescan_timer{dojio::k_invalid_operation_id};
-      std::function<void()> scan_accounts = [&]() {
-        runtime.submit([&config, &db, &runtime, &arm_rescan]() {
-          std::uint64_t added = 0;
-          std::uint64_t accounts = 0;
-          for (const auto& user : db.users()) {
-            if (user.media_dir.empty()) {
-              continue;
-            }
-            accounts += 1;
-            if (const auto indexed = hyperpix::sync_library(config, db, user); indexed.has_value()) {
-              added += *indexed;
-            } else {
-              fmt::print(stderr, "hyperpix: rescan of {} failed: {}\n", user.media_dir, indexed.error());
-            }
-          }
-          if (added > 0) {
-            fmt::print(stderr, "hyperpix: rescan indexed {} new file(s) across {} account(s)\n", added, accounts);
-          }
-          // Re-arm the timer on the event-loop thread, now that the scan is over.
-          runtime.post([&arm_rescan, interval = config.rescan_interval_seconds]() { arm_rescan(interval); });
-        });
-      };
-      arm_rescan = [&](std::int64_t delay_seconds) {
-        if (g_stop.load() || config.rescan_interval_seconds <= 0) {
-          return;
-        }
-        rescan_timer = (**engine).submit(
-            dojio::Timer{std::chrono::seconds{delay_seconds}},
-            [&](dojio::RingEngine&, dojio::Result<dojio::TimeoutResult>) {
-              rescan_timer = dojio::k_invalid_operation_id;
-              if (g_stop.load()) {
-                return;
-              }
-              scan_accounts();
-            });
-      };
+      context.watch();
       if (primary) {
-        scan_accounts();
+        context.scan_accounts();
       }
 
       fmt::print(stderr, "hyperpix listening on http://{}:{}\n", kiwaii::http::ipv4_to_string(endpoint.address),
@@ -166,11 +181,12 @@ int run_server(const hyperpix::Config& config, hyperpix::Database& db,
       // destructor runs: kiwaii's shutdown drains every pending operation
       // (`process(Batch)`), so the wakeup read (which never completes on its
       // own) and a pending rescan timer (up to the full interval) would
-      // otherwise make shutdown block.
+      // otherwise make shutdown block. disarm() also joins the worker pool.
+      context.stopping = true;
       runtime.disarm();
-      if (rescan_timer.value != 0) {
-        (**engine).cancel(rescan_timer);
-        rescan_timer = dojio::k_invalid_operation_id;
+      if (context.rescan_timer.value != 0) {
+        (**engine).cancel(context.rescan_timer);
+        context.rescan_timer = dojio::k_invalid_operation_id;
       }
     });
   }
@@ -182,7 +198,8 @@ int run_server(const hyperpix::Config& config, hyperpix::Database& db,
   return failed.load() ? 1 : 0;
 }
 
-int run_user_command(const hyperpix::Config& config, hyperpix::Database& db, const hyperpix::CliOptions& cli) {
+std::int32_t run_user_command(const hyperpix::Config& config, hyperpix::Database& db,
+                              const hyperpix::CliOptions& cli) {
   switch (cli.command) {
   case hyperpix::Command::UserCreate: {
     const auto user = hyperpix::create_user(config, db, cli.email, cli.media_dir, cli.data_dir, cli.admin);
@@ -246,8 +263,8 @@ int run_user_command(const hyperpix::Config& config, hyperpix::Database& db, con
 
 } // namespace
 
-int main(int argc, char** argv) {
-  const auto cli_result = hyperpix::parse_cli(argc, argv);
+int main(int argc, char** argv) { // main() signature is the C runtime ABI
+  const auto cli_result = hyperpix::parse_cli(static_cast<std::int32_t>(argc), argv);
   if (!cli_result.has_value()) {
     fmt::print(stderr, "hyperpix: {}\n", cli_result.error());
     return 2;
@@ -277,7 +294,7 @@ int main(int argc, char** argv) {
   }
 
   if (cli.command != hyperpix::Command::Serve) {
-    return run_user_command(config, db, cli);
+    return static_cast<int>(run_user_command(config, db, cli));
   }
 
   hyperpix::print_config(config);
@@ -310,10 +327,11 @@ int main(int argc, char** argv) {
   std::signal(SIGINT, on_signal);
   std::signal(SIGTERM, on_signal);
   const auto users = db.users();
-  const bool has_admin = std::any_of(users.begin(), users.end(), [](const hyperpix::User& user) { return user.is_admin(); });
+  const bool has_admin =
+      std::any_of(users.begin(), users.end(), [](const hyperpix::User& user) { return user.is_admin(); });
   if (!has_admin) {
     fmt::print(stderr, "hyperpix: no administrator account yet; create one with "
                        "'hyperpix user add --db DB --email YOU@EXAMPLE --datadir DIR --admin'\n");
   }
-  return run_server(config, db, endpoints);
+  return static_cast<int>(run_server(config, db, endpoints));
 }

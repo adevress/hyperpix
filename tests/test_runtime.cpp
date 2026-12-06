@@ -2,11 +2,24 @@
 #include <doctest/doctest.h>
 
 #include <atomic>
+#include <memory_resource>
 #include <string>
 
 #include "file_io.hpp"
 #include "runtime.hpp"
 #include "test_fixtures.hpp"
+
+namespace {
+
+/// Read outcome shared by value between the dojio callbacks (Dojio usage
+/// guideline #1: no reference captures in callbacks).
+struct ReadOutcome {
+  std::atomic<bool> done{false};
+  std::string result;
+  std::string error;
+};
+
+} // namespace
 
 TEST_CASE("runtime: pictures are read through the dojio async path") {
   hyperpix::test::TempDir dir;
@@ -25,25 +38,23 @@ TEST_CASE("runtime: pictures are read through the dojio async path") {
   REQUIRE(runtime.start());
   runtime.arm();
 
-  std::atomic<bool> done{false};
-  std::string result;
-  std::string error;
-  runtime.read_file_async(path, [&](hyperpix::Result<std::string> data) {
+  auto outcome = dojio::SharedValue<ReadOutcome>::make(std::pmr::new_delete_resource());
+  runtime.read_file_async(path, [outcome](hyperpix::Result<std::string> data) {
     if (data.has_value()) {
-      result = std::move(*data);
+      outcome->result = std::move(*data);
     } else {
-      error = data.error();
+      outcome->error = data.error();
     }
-    done.store(true);
+    outcome->done.store(true);
   });
 
-  for (std::uint64_t i = 0; i < 200000 && !done.load(); i += 1) {
+  for (std::uint64_t i = 0; i < 200000 && !outcome->done.load(); i += 1) {
     (**engine).process(dojio::RingEngine::ProcessMode::NonBlocking, 64);
   }
-  REQUIRE(done.load());
-  CHECK(error.empty());
-  CHECK(result.size() == payload.size());
-  CHECK(result == payload);
+  REQUIRE(outcome->done.load());
+  CHECK(outcome->error.empty());
+  CHECK(outcome->result.size() == payload.size());
+  CHECK(outcome->result == payload);
 }
 
 TEST_CASE("runtime: a missing file reports an error instead of hanging") {
@@ -54,18 +65,17 @@ TEST_CASE("runtime: a missing file reports an error instead of hanging") {
   REQUIRE(runtime.start());
   runtime.arm();
 
-  std::atomic<bool> done{false};
-  std::string error;
-  runtime.read_file_async(dir.path + "/does-not-exist.bin", [&](hyperpix::Result<std::string> data) {
+  auto outcome = dojio::SharedValue<ReadOutcome>::make(std::pmr::new_delete_resource());
+  runtime.read_file_async(dir.path + "/does-not-exist.bin", [outcome](hyperpix::Result<std::string> data) {
     if (!data.has_value()) {
-      error = data.error();
+      outcome->error = data.error();
     }
-    done.store(true);
+    outcome->done.store(true);
   });
 
-  for (std::uint64_t i = 0; i < 200000 && !done.load(); i += 1) {
+  for (std::uint64_t i = 0; i < 200000 && !outcome->done.load(); i += 1) {
     (**engine).process(dojio::RingEngine::ProcessMode::NonBlocking, 64);
   }
-  REQUIRE(done.load());
-  CHECK_FALSE(error.empty());
+  REQUIRE(outcome->done.load());
+  CHECK_FALSE(outcome->error.empty());
 }

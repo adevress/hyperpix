@@ -29,7 +29,7 @@ hyperpix::Result<hyperpix::CliOptions> run_cli(std::vector<std::string> args) {
   for (auto& arg : args) {
     argv.push_back(arg.data());
   }
-  return hyperpix::parse_cli(static_cast<int>(argv.size()), argv.data());
+  return hyperpix::parse_cli(static_cast<std::int32_t>(argv.size()), argv.data());
 }
 
 } // namespace
