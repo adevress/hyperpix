@@ -23,7 +23,7 @@ Result<std::string> read_file(const std::string& path) {
     return tl::unexpected(fmt::format("stat {}: {}", path, error));
   }
   std::string data(static_cast<std::size_t>(info.st_size), '\0');
-  std::size_t total = 0;
+  std::uint64_t total = 0;
   while (total < data.size()) {
     const ssize_t read = ::read(fd, data.data() + total, data.size() - total); // C API boundary
     if (read < 0) {
@@ -37,7 +37,7 @@ Result<std::string> read_file(const std::string& path) {
     if (read == 0) {
       break;
     }
-    total += static_cast<std::size_t>(read);
+    total += static_cast<std::uint64_t>(read);
   }
   data.resize(total);
   ::close(fd); // C API boundary
@@ -49,7 +49,7 @@ VoidResult write_file(const std::string& path, std::string_view data) {
   if (fd < 0) {
     return tl::unexpected(fmt::format("open {}: {}", path, std::strerror(errno)));
   }
-  std::size_t total = 0;
+  std::uint64_t total = 0;
   while (total < data.size()) {
     const ssize_t written = ::write(fd, data.data() + total, data.size() - total); // C API boundary
     if (written < 0) {
@@ -60,7 +60,7 @@ VoidResult write_file(const std::string& path, std::string_view data) {
       ::close(fd); // C API boundary
       return tl::unexpected(fmt::format("write {}: {}", path, error));
     }
-    total += static_cast<std::size_t>(written);
+    total += static_cast<std::uint64_t>(written);
   }
   ::close(fd); // C API boundary
   return {};

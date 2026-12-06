@@ -3,10 +3,21 @@
 /// Environment-driven configuration. Every knob is read once at startup from
 /// the process environment (`HYPERPIX_*`).
 
+#include <bitset>
 #include <cstdint>
 #include <string>
 
 namespace hyperpix {
+
+/// Config boolean bit positions (one bitset, no parallel booleans).
+inline constexpr std::uint8_t k_config_seed_demo = 0;
+inline constexpr std::uint8_t k_config_registration_enabled = 1;
+
+inline std::bitset<8> default_config_flags() {
+  std::bitset<8> flags;
+  flags.set(k_config_seed_demo, true);
+  return flags;
+}
 
 struct Config {
   std::string host = "0.0.0.0";
@@ -23,11 +34,16 @@ struct Config {
   /// How often every account's media directory is re-scanned for new files, in
   /// seconds (0 disables the periodic scan). The scan runs on the worker pool.
   std::int64_t rescan_interval_seconds = 10 * 60;
-  bool seed_demo = true;
-  bool registration_enabled = false;
+  /// Boolean options, indexed by the k_config_* bit positions.
+  std::bitset<8> flags = default_config_flags();
   std::string instance_name = "Hyperpix";
   std::string map_tile_url = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
   std::string map_attribution = "&copy; OpenStreetMap contributors";
+
+  [[nodiscard]] bool seed_demo() const { return flags.test(k_config_seed_demo); }
+  void set_seed_demo(bool value) { flags.set(k_config_seed_demo, value); }
+  [[nodiscard]] bool registration_enabled() const { return flags.test(k_config_registration_enabled); }
+  void set_registration_enabled(bool value) { flags.set(k_config_registration_enabled, value); }
 };
 
 /// Loads the configuration from the environment and fills the derived paths.

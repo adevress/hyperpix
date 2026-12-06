@@ -53,11 +53,16 @@ class Decoder {
 public:
   explicit Decoder(std::string_view data) : data_(data) {}
   void u8(std::uint8_t& out) {
-    if (!need(1)) return;
-    out = static_cast<std::uint8_t>(data_[pos_++]);
+    if (!need(1)) {
+      return;
+    }
+    out = static_cast<std::uint8_t>(data_[pos_]);
+    pos_ += 1;
   }
   void u32(std::uint32_t& out) {
-    if (!need(4)) return;
+    if (!need(4)) {
+      return;
+    }
     out = 0;
     for (std::uint32_t i = 0; i < 4; i += 1) {
       out |= static_cast<std::uint32_t>(static_cast<unsigned char>(data_[pos_ + i])) << (i * 8);
@@ -65,7 +70,9 @@ public:
     pos_ += 4;
   }
   void u64(std::uint64_t& out) {
-    if (!need(8)) return;
+    if (!need(8)) {
+      return;
+    }
     out = 0;
     for (std::uint32_t i = 0; i < 8; i += 1) {
       out |= static_cast<std::uint64_t>(static_cast<unsigned char>(data_[pos_ + i])) << (i * 8);
@@ -95,7 +102,9 @@ public:
   void str(std::string& out) {
     std::uint32_t size = 0;
     u32(size);
-    if (!need(size)) return;
+    if (!need(size)) {
+      return;
+    }
     out.assign(data_.substr(pos_, size));
     pos_ += size;
   }
@@ -334,8 +343,8 @@ std::string encode_share(const SharedLink& value) {
   out.str(value.target_id);
   out.str(value.description);
   out.u8(static_cast<std::uint8_t>(value.type));
-  out.boolean(value.allow_upload);
-  out.boolean(value.show_exif);
+  out.boolean(value.allow_upload());
+  out.boolean(value.show_exif());
   out.i64(value.created_at);
   out.i64(value.expires_at);
   out.str(value.password_hash);
@@ -358,8 +367,12 @@ tl::expected<SharedLink, DecodeError> decode_share(std::string_view data) {
   std::uint8_t type = 0;
   in.u8(type);
   value.type = static_cast<ShareType>(type);
-  in.boolean(value.allow_upload);
-  in.boolean(value.show_exif);
+  bool allow_upload = false;
+  in.boolean(allow_upload);
+  value.set_allow_upload(allow_upload);
+  bool show_exif = true;
+  in.boolean(show_exif);
+  value.set_show_exif(show_exif);
   in.i64(value.created_at);
   in.i64(value.expires_at);
   in.str(value.password_hash);

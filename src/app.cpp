@@ -538,7 +538,7 @@ void App::handle(const kiwaii::http::Request& request, kiwaii::http::RequestResp
 MediaResolution App::resolve_media(const HttpRequest& request) const { return resolve_media_request(db_, request); }
 
 void App::seed_demo() {
-  if (!config_.seed_demo) {
+  if (!config_.seed_demo()) {
     return;
   }
   // Demo data is owned by an existing account: hyperpix never creates a
@@ -560,7 +560,14 @@ void App::seed_demo() {
   std::error_code error;
   std::filesystem::create_directories(media_dir, error);
   std::filesystem::create_directories(data_root, error);
-  struct DemoSpec { const char* make; const char* model; const char* city; const char* country; double lat; double lon; };
+  struct DemoSpec {
+    std::string_view make;
+    std::string_view model;
+    std::string_view city;
+    std::string_view country;
+    double lat;
+    double lon;
+  };
   const std::array<DemoSpec, 8> specs = {{
       {"Apple", "iPhone 15 Pro", "Zermatt", "Switzerland", 46.0207, 7.7491},
       {"Sony", "ILCE-7M4", "Reykjavík", "Iceland", 64.1466, -21.9426},
@@ -946,7 +953,9 @@ HttpResponse App::route(const HttpRequest& request) {
     auto assets = db_.assets(user.id, AssetView::Active, request.param("cursor"), 100);
     std::string array = "[";
     for (std::uint64_t i = 0; i < assets.size(); i += 1) {
-      if (i != 0) array += ",";
+      if (i != 0) {
+        array += ",";
+      }
       array += asset_json(assets[i]);
     }
     array += "]";
@@ -969,8 +978,12 @@ HttpResponse App::route(const HttpRequest& request) {
           (void)db_.remove_asset(*asset);
           std::error_code ignored;
           std::filesystem::remove(asset->original_path, ignored);
-          if (!asset->thumbnail_path.empty()) std::filesystem::remove(asset->thumbnail_path, ignored);
-          if (!asset->preview_path.empty()) std::filesystem::remove(asset->preview_path, ignored);
+          if (!asset->thumbnail_path.empty()) {
+            std::filesystem::remove(asset->thumbnail_path, ignored);
+          }
+          if (!asset->preview_path.empty()) {
+            std::filesystem::remove(asset->preview_path, ignored);
+          }
         }
         return HttpResponse::json(200, R"({"status":"deleted"})");
       }
@@ -1028,8 +1041,12 @@ HttpResponse App::route(const HttpRequest& request) {
       }
       updated.exif.latitude = lat;
       updated.exif.longitude = lon;
-      if (form.count("city") != 0) updated.exif.city = form.at("city");
-      if (form.count("country") != 0) updated.exif.country = form.at("country");
+      if (form.count("city") != 0) {
+        updated.exif.city = form.at("city");
+      }
+      if (form.count("country") != 0) {
+        updated.exif.country = form.at("country");
+      }
     }
     updated.updated_at = now_ms();
     (void)db_.put_asset(updated, *asset);
@@ -1048,20 +1065,32 @@ HttpResponse App::route(const HttpRequest& request) {
       }
       Asset updated = *asset;
       updated.updated_at = now_ms();
-      if (action == "favorite") updated.set_flag(k_asset_favorite, !updated.favorite());
-      if (action == "archive") updated.set_flag(k_asset_archived, true);
-      if (action == "unarchive") updated.set_flag(k_asset_archived, false);
+      if (action == "favorite") {
+        updated.set_flag(k_asset_favorite, !updated.favorite());
+      }
+      if (action == "archive") {
+        updated.set_flag(k_asset_archived, true);
+      }
+      if (action == "unarchive") {
+        updated.set_flag(k_asset_archived, false);
+      }
       if (action == "trash") {
         updated.set_flag(k_asset_trashed, true);
         updated.set_flag(k_asset_archived, false);
       }
-      if (action == "restore") updated.set_flag(k_asset_trashed, false);
+      if (action == "restore") {
+        updated.set_flag(k_asset_trashed, false);
+      }
       if (action == "delete") {
         (void)db_.remove_asset(updated);
         std::error_code ignored;
         std::filesystem::remove(updated.original_path, ignored);
-        if (!updated.thumbnail_path.empty()) std::filesystem::remove(updated.thumbnail_path, ignored);
-        if (!updated.preview_path.empty()) std::filesystem::remove(updated.preview_path, ignored);
+        if (!updated.thumbnail_path.empty()) {
+          std::filesystem::remove(updated.thumbnail_path, ignored);
+        }
+        if (!updated.preview_path.empty()) {
+          std::filesystem::remove(updated.preview_path, ignored);
+        }
         return redirect_for(request, "/trash"); // the viewer URL no longer exists
       }
       (void)db_.put_asset(updated, *asset);
@@ -1105,8 +1134,12 @@ HttpResponse App::route(const HttpRequest& request) {
     std::string next;
     for (std::uint64_t i = 0; i < all.size(); i += 1) {
       if (all[i].id == id) {
-        if (i > 0) previous = all[i - 1].id;
-        if (i + 1 < all.size()) next = all[i + 1].id;
+        if (i > 0) {
+          previous = all[i - 1].id;
+        }
+        if (i + 1 < all.size()) {
+          next = all[i + 1].id;
+        }
         break;
       }
     }
@@ -1127,7 +1160,9 @@ HttpResponse App::route(const HttpRequest& request) {
                                std::string actions) -> HttpResponse {
     auto assets = db_.assets(user.id, view, request.param("cursor"), k_page_size + 1);
     bool more = assets.size() > k_page_size;
-    if (more) assets.resize(k_page_size);
+    if (more) {
+      assets.resize(k_page_size);
+    }
     std::string body = page_head(title, subtitle, std::move(actions));
     body += timeline(assets, assets.empty() ? std::string{} : assets.back().id, more);
     return HttpResponse::html(200, shell_for(*this, db_, user, std::string{active}, std::string{title}, std::move(body), request));
@@ -1218,7 +1253,9 @@ HttpResponse App::route(const HttpRequest& request) {
     }
     // parse_pairs preserves repeated keys so every checked photo is added
     for (const auto& [key, value] : parse_pairs(request.body)) {
-      if (key == "asset_id") (void)db_.add_to_album(album->id, value);
+      if (key == "asset_id") {
+        (void)db_.add_to_album(album->id, value);
+      }
     }
     return redirect_for(request, fmt::format("/albums/{}", album->id));
   }
@@ -1257,13 +1294,17 @@ HttpResponse App::route(const HttpRequest& request) {
     std::string title;
     if (!album_id.empty()) {
       const auto album = db_.album(album_id);
-      if (!album.has_value() || album->owner_id != user.id) return HttpResponse::text(404, "album not found\n");
+      if (!album.has_value() || album->owner_id != user.id) {
+        return HttpResponse::text(404, "album not found\n");
+      }
       target_type = "album";
       target_id = album->id;
       title = album->name;
     } else if (!asset_id.empty()) {
       const auto asset = db_.asset(asset_id);
-      if (!asset.has_value() || asset->owner_id != user.id) return HttpResponse::text(404, "asset not found\n");
+      if (!asset.has_value() || asset->owner_id != user.id) {
+        return HttpResponse::text(404, "asset not found\n");
+      }
       target_type = "asset";
       target_id = asset->id;
       title = asset->original_name;
@@ -1282,14 +1323,18 @@ HttpResponse App::route(const HttpRequest& request) {
     // Never build public links from the raw Host header (host-header injection,
     // wrong scheme behind TLS): use the configured base URL.
     std::string base = config_.base_url;
-    while (!base.empty() && base.back() == '/') base.pop_back();
+    while (!base.empty() && base.back() == '/') {
+      base.pop_back();
+    }
     const auto links = db_.shares(user.id);
     const auto albums = db_.albums(user.id);
     std::string rows;
     for (const auto& share : links) {
       std::string target = "Photo";
       if (share.type == ShareType::Album) {
-        if (const auto album = db_.album(share.target_id); album.has_value()) target = album->name;
+        if (const auto album = db_.album(share.target_id); album.has_value()) {
+          target = album->name;
+        }
       } else if (const auto asset = db_.asset(share.target_id); asset.has_value()) {
         target = asset->original_name;
       }
@@ -1300,7 +1345,9 @@ HttpResponse App::route(const HttpRequest& request) {
           share.key, html_escape(share.description.empty() ? target : share.description), html_escape(url), html_escape(url),
           share.type == ShareType::Album ? "Album" : "Photo", html_escape(target), expires, share.id, share.id);
     }
-    if (rows.empty()) rows = R"(<tr><td colspan="5" class="muted">No shared links yet. Share a photo from the viewer or an album from its page.</td></tr>)";
+    if (rows.empty()) {
+      rows = R"(<tr><td colspan="5" class="muted">No shared links yet. Share a photo from the viewer or an album from its page.</td></tr>)";
+    }
     std::string album_options;
     for (const auto& album : albums) {
       album_options += fmt::format(R"(<option value="{}">{}</option>)", album.id, html_escape(album.name));
@@ -1318,7 +1365,9 @@ HttpResponse App::route(const HttpRequest& request) {
       target_type = "album";
       target_id = form.at("album_id");
     }
-    if (target_id.empty()) return HttpResponse::text(400, "share target required\n");
+    if (target_id.empty()) {
+      return HttpResponse::text(400, "share target required\n");
+    }
     SharedLink share;
     share.id = random_uuid();
     share.key = random_hex(12);
@@ -1327,18 +1376,24 @@ HttpResponse App::route(const HttpRequest& request) {
     share.created_at = now_ms();
     if (target_type == "asset") {
       const auto asset = db_.asset(target_id);
-      if (!asset.has_value() || asset->owner_id != user.id) return HttpResponse::text(404, "asset not found\n");
+      if (!asset.has_value() || asset->owner_id != user.id) {
+        return HttpResponse::text(404, "asset not found\n");
+      }
       share.type = ShareType::Asset;
       share.description = form.count("description") != 0 && !form.at("description").empty() ? form.at("description") : asset->original_name;
     } else {
       const auto album = db_.album(target_id);
-      if (!album.has_value() || album->owner_id != user.id) return HttpResponse::text(404, "album not found\n");
+      if (!album.has_value() || album->owner_id != user.id) {
+        return HttpResponse::text(404, "album not found\n");
+      }
       share.type = ShareType::Album;
       share.description = form.count("description") != 0 && !form.at("description").empty() ? form.at("description") : album->name;
     }
     if (form.count("expires_days") != 0) {
       const std::int64_t days = std::strtoll(form.at("expires_days").c_str(), nullptr, 10); // C API boundary
-      if (days > 0) share.expires_at = share.created_at + days * 86'400'000;
+      if (days > 0) {
+        share.expires_at = share.created_at + days * 86'400'000;
+      }
     }
     (void)db_.put_share(share);
     return redirect_for(request, "/sharing/links");
@@ -1358,9 +1413,14 @@ HttpResponse App::route(const HttpRequest& request) {
     std::unordered_map<std::string, std::uint64_t> cameras;
     std::unordered_map<std::string, std::uint64_t> places;
     for (const auto& asset : assets) {
-      if (!asset.exif.model.empty()) cameras[asset.exif.make + " " + asset.exif.model] += 1;
-      if (!asset.exif.city.empty()) places[asset.exif.city] += 1;
-      else if (!asset.exif.country.empty()) places[asset.exif.country] += 1;
+      if (!asset.exif.model.empty()) {
+        cameras[asset.exif.make + " " + asset.exif.model] += 1;
+      }
+      if (!asset.exif.city.empty()) {
+        places[asset.exif.city] += 1;
+      } else if (!asset.exif.country.empty()) {
+        places[asset.exif.country] += 1;
+      }
     }
     std::string body = page_head("Explore", "Browse your library by camera and place");
     body += R"(<h2 class="section-title">Places</h2>)" + render_place_cards(places);
@@ -1379,7 +1439,9 @@ HttpResponse App::route(const HttpRequest& request) {
       if (query.empty() || haystack.find(query) != std::string::npos) {
         matches.push_back(asset);
       }
-      if (matches.size() >= 200) break;
+      if (matches.size() >= 200) {
+        break;
+      }
     }
     std::string body = page_head("Search", fmt::format("{} results for \"{}\"", matches.size(), request.param("q")));
     body += asset_grid(matches);
@@ -1390,7 +1452,9 @@ HttpResponse App::route(const HttpRequest& request) {
     std::unordered_map<std::string, std::uint64_t> places;
     std::uint64_t located = 0;
     for (const auto& asset : assets) {
-      if (asset.trashed() || (asset.exif.latitude == 0.0 && asset.exif.longitude == 0.0)) continue;
+      if (asset.trashed() || (asset.exif.latitude == 0.0 && asset.exif.longitude == 0.0)) {
+        continue;
+      }
       located += 1;
       const std::string name = !asset.exif.city.empty() ? asset.exif.city
                                                           : (!asset.exif.country.empty() ? asset.exif.country : "Unknown");
@@ -1415,7 +1479,9 @@ HttpResponse App::route(const HttpRequest& request) {
     std::map<std::int32_t, std::vector<Asset>> by_year;
     for (const auto& asset : assets) {
       const auto dt = to_datetime(asset.taken_at);
-      if (dt.month == now.month && dt.day == now.day) by_year[dt.year].push_back(asset);
+      if (dt.month == now.month && dt.day == now.day) {
+        by_year[dt.year].push_back(asset);
+      }
     }
     std::string body = page_head("Memories", "Photos from this day in previous years");
     if (by_year.empty()) {
@@ -1435,7 +1501,9 @@ HttpResponse App::route(const HttpRequest& request) {
   if (method == "GET" && path == "/tags") {
     std::unordered_map<std::string, std::uint64_t> tags;
     for (const auto& asset : db_.all_assets(user.id)) {
-      for (const auto& tag : asset.tags) tags[tag] += 1;
+      for (const auto& tag : asset.tags) {
+        tags[tag] += 1;
+      }
     }
     const std::string body = page_head("Tags", "Tags across your library") + render_place_cards(tags);
     return HttpResponse::html(200, shell_for(*this, db_, user, "tags", "Tags", body, request));
@@ -1468,8 +1536,12 @@ HttpResponse App::route(const HttpRequest& request) {
   if (method == "POST" && path == "/settings") {
     const auto form = parse_form(request.body);
     User updated = user;
-    if (const auto name = form.find("name"); name != form.end() && !trim(name->second).empty()) updated.name = trim(name->second);
-    if (const auto password = form.find("password"); password != form.end() && !password->second.empty()) updated.password_hash = hash_password(password->second);
+    if (const auto name = form.find("name"); name != form.end() && !trim(name->second).empty()) {
+      updated.name = trim(name->second);
+    }
+    if (const auto password = form.find("password"); password != form.end() && !password->second.empty()) {
+      updated.password_hash = hash_password(password->second);
+    }
     (void)db_.put_user(updated);
     return redirect_for(request, "/settings");
   }
@@ -1499,14 +1571,20 @@ HttpResponse App::route(const HttpRequest& request) {
     const auto form = parse_form(request.body);
     const auto email = form.find("email");
     const auto password = form.find("password");
-    if (email == form.end() || password == form.end()) return HttpResponse::text(400, "email and password required\n");
-    if (db_.user_by_email(email->second).has_value()) return redirect_for(request, "/admin");
+    if (email == form.end() || password == form.end()) {
+      return HttpResponse::text(400, "email and password required\n");
+    }
+    if (db_.user_by_email(email->second).has_value()) {
+      return redirect_for(request, "/admin");
+    }
     User created;
     created.id = random_uuid();
     created.email = email->second;
     created.name = form.count("name") != 0 ? form.at("name") : email->second;
     created.password_hash = hash_password(password->second);
-    if (form.count("admin") != 0) created.flags = static_cast<std::uint8_t>(1U << k_user_admin);
+    if (form.count("admin") != 0) {
+      created.flags = static_cast<std::uint8_t>(1U << k_user_admin);
+    }
     created.created_at = now_ms();
     (void)db_.put_user(created);
     return redirect_for(request, "/admin");
@@ -1514,12 +1592,18 @@ HttpResponse App::route(const HttpRequest& request) {
   if (method == "POST" && path == "/admin/trash/empty") {
     const std::int64_t threshold = now_ms() - (user.is_admin() ? 0 : config_.trash_retention_days * 86'400'000LL);
     for (const auto& asset : db_.all_assets(user.id)) {
-      if (!asset.trashed() || asset.updated_at > threshold) continue;
+      if (!asset.trashed() || asset.updated_at > threshold) {
+        continue;
+      }
       (void)db_.remove_asset(asset);
       std::error_code ignored;
       std::filesystem::remove(asset.original_path, ignored);
-      if (!asset.thumbnail_path.empty()) std::filesystem::remove(asset.thumbnail_path, ignored);
-      if (!asset.preview_path.empty()) std::filesystem::remove(asset.preview_path, ignored);
+      if (!asset.thumbnail_path.empty()) {
+        std::filesystem::remove(asset.thumbnail_path, ignored);
+      }
+      if (!asset.preview_path.empty()) {
+        std::filesystem::remove(asset.preview_path, ignored);
+      }
     }
     return redirect_for(request, "/trash");
   }
@@ -1528,8 +1612,12 @@ HttpResponse App::route(const HttpRequest& request) {
       (void)db_.remove_asset(asset);
       std::error_code ignored;
       std::filesystem::remove(asset.original_path, ignored);
-      if (!asset.thumbnail_path.empty()) std::filesystem::remove(asset.thumbnail_path, ignored);
-      if (!asset.preview_path.empty()) std::filesystem::remove(asset.preview_path, ignored);
+      if (!asset.thumbnail_path.empty()) {
+        std::filesystem::remove(asset.thumbnail_path, ignored);
+      }
+      if (!asset.preview_path.empty()) {
+        std::filesystem::remove(asset.preview_path, ignored);
+      }
     }
     return redirect_for(request, "/utilities");
   }

@@ -4,6 +4,7 @@
 /// record with a schema version byte, so RocksDB values stay small and the
 /// format can evolve with an explicit migration point.
 
+#include <bitset>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -107,6 +108,16 @@ struct Album {
 
 enum class ShareType : std::uint8_t { Album = 0, Asset = 1 };
 
+/// SharedLink boolean bit positions (one bitset, no parallel booleans).
+inline constexpr std::uint8_t k_share_allow_upload = 0;
+inline constexpr std::uint8_t k_share_show_exif = 1;
+
+inline std::bitset<8> default_share_flags() {
+  std::bitset<8> flags;
+  flags.set(k_share_show_exif, true);
+  return flags;
+}
+
 struct SharedLink {
   std::string id;
   std::string key;
@@ -114,11 +125,16 @@ struct SharedLink {
   std::string target_id;
   std::string description;
   ShareType type = ShareType::Album;
-  bool allow_upload = false;
-  bool show_exif = true;
+  /// Boolean options, indexed by the k_share_* bit positions.
+  std::bitset<8> flags = default_share_flags();
   std::int64_t created_at = 0;
   std::int64_t expires_at = 0; // 0 = never
   std::string password_hash;
+
+  [[nodiscard]] bool allow_upload() const { return flags.test(k_share_allow_upload); }
+  void set_allow_upload(bool value) { flags.set(k_share_allow_upload, value); }
+  [[nodiscard]] bool show_exif() const { return flags.test(k_share_show_exif); }
+  void set_show_exif(bool value) { flags.set(k_share_show_exif, value); }
 };
 
 struct Session {

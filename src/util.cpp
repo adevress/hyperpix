@@ -1,6 +1,7 @@
 #include "util.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <charconv>
 #include <chrono>
@@ -13,12 +14,12 @@ namespace hyperpix {
 
 namespace {
 
-constexpr std::string_view k_months[] = {"January", "February", "March",     "April"  , "May",     "June",
-                                         "July",    "August",   "September", "October", "November", "December"};
-constexpr std::string_view k_months_short[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
-                                               "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
-constexpr std::string_view k_weekdays[] = {"Sunday", "Monday", "Tuesday", "Wednesday",
-                                           "Thursday", "Friday", "Saturday"};
+constexpr std::array<std::string_view, 12> k_months = {"January", "February", "March",     "April"  , "May",     "June",
+                                                      "July",    "August",   "September", "October", "November", "December"};
+constexpr std::array<std::string_view, 12> k_months_short = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                                            "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+constexpr std::array<std::string_view, 7> k_weekdays = {"Sunday", "Monday", "Tuesday", "Wednesday",
+                                                       "Thursday", "Friday", "Saturday"};
 
 std::int64_t day_number(std::int64_t epoch_ms) {
   const std::int64_t seconds = epoch_ms / 1000;
@@ -37,7 +38,7 @@ bool ascii_case_equal(std::string_view a, std::string_view b) {
   return true;
 }
 
-int hex_value(char c) {
+std::int32_t hex_value(char c) {
   if (c >= '0' && c <= '9') {
     return c - '0';
   }
@@ -173,8 +174,8 @@ std::string url_decode(std::string_view text) {
   out.reserve(text.size());
   for (std::uint64_t i = 0; i < text.size(); i += 1) {
     if (text[i] == '%' && i + 2 < text.size()) {
-      const int hi = hex_value(text[i + 1]);
-      const int lo = hex_value(text[i + 2]);
+      const std::int32_t hi = hex_value(text[i + 1]);
+      const std::int32_t lo = hex_value(text[i + 2]);
       if (hi >= 0 && lo >= 0) {
         out.push_back(static_cast<char>((hi << 4) | lo));
         i += 2;
@@ -187,7 +188,7 @@ std::string url_decode(std::string_view text) {
 }
 
 std::string url_encode(std::string_view text) {
-  static constexpr char k_hex[] = "0123456789ABCDEF";
+  static constexpr std::string_view k_hex = "0123456789ABCDEF";
   std::string out;
   for (const char c : text) {
     const auto u = static_cast<unsigned char>(c);
@@ -274,7 +275,9 @@ std::vector<std::pair<std::string, std::string>> parse_pairs(std::string_view te
   for (const auto& pair : split(text, '&')) {
     const auto eq = pair.find('=');
     if (eq == std::string::npos) {
-      if (!pair.empty()) values.emplace_back(url_decode(pair), "");
+      if (!pair.empty()) {
+        values.emplace_back(url_decode(pair), "");
+      }
     } else {
       values.emplace_back(url_decode(std::string_view{pair}.substr(0, eq)),
                           url_decode(std::string_view{pair}.substr(eq + 1)));
@@ -359,7 +362,7 @@ std::string file_extension(std::string_view name) {
 }
 
 std::string human_size(std::uint64_t bytes) {
-  static constexpr std::string_view k_units[] = {"B", "KiB", "MiB", "GiB", "TiB"};
+  static constexpr std::array<std::string_view, 5> k_units = {"B", "KiB", "MiB", "GiB", "TiB"};
   double value = static_cast<double>(bytes);
   std::uint64_t unit = 0;
   while (value >= 1024.0 && unit + 1 < std::size(k_units)) {

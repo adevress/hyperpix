@@ -7,8 +7,10 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <cstring>
 #include <exception>
-#include <memory>
+#include <memory_resource>
+#include <string>
 #include <utility>
 
 #include <fmt/format.h>
@@ -24,9 +26,64 @@ struct AsyncRead {
   std::string data;
   std::uint64_t offset = 0;
   std::uint64_t size = 0;
-  std::function<void(Result<std::string>)> callback;
-  std::function<void()> advance;
+  UniqueFunction<void(Result<std::string>)> callback;
 };
+
+/// Closes the read fd (when still open) on the engine, then runs `then`. `then`
+/// is a concrete lambda, so no type erasure is needed for the continuation.
+template <typename Then>
+void close_then(dojio::RingEngine& engine, dojio::SharedValue<AsyncRead> state, Then then) {
+  if (state->fd) {
+    const dojio::FileDescriptor fd = state->fd;
+    state->fd = dojio::FileDescriptor{};
+    engine.submit(dojio::close(fd),
+                  [then = std::move(then)](dojio::RingEngine&, dojio::Result<dojio::CloseResult>) mutable { then(); });
+  } else {
+    then();
+  }
+}
+
+void fail_read(dojio::RingEngine& engine, dojio::SharedValue<AsyncRead> state, std::string message) {
+  UniqueFunction<void(Result<std::string>)> callback = std::move(state->callback);
+  close_then(engine, std::move(state), [callback = std::move(callback), message = std::move(message)]() mutable {
+    callback(tl::unexpected(std::move(message)));
+  });
+}
+
+void finish_read(dojio::RingEngine& engine, dojio::SharedValue<AsyncRead> state) {
+  UniqueFunction<void(Result<std::string>)> callback = std::move(state->callback);
+  std::string data = std::move(state->data);
+  close_then(engine, std::move(state), [callback = std::move(callback), data = std::move(data)]() mutable {
+    callback(std::move(data));
+  });
+}
+
+void read_next(dojio::RingEngine& engine, dojio::SharedValue<AsyncRead> state) {
+  if (state->offset >= state->size) {
+    finish_read(engine, std::move(state));
+    return;
+  }
+  const std::uint64_t remaining = state->size - state->offset;
+  const std::uint64_t chunk = std::min<std::uint64_t>(remaining, 1U << 20);
+  std::string buffer(static_cast<std::size_t>(chunk), '\0');
+  engine.submit(dojio::pread(state->fd, state->offset, std::move(buffer)),
+                [state](dojio::RingEngine& ring, dojio::Result<dojio::PreadResult<std::string>> result) mutable {
+                  if (!result.has_value()) {
+                    std::string message =
+                        fmt::format("read {}: {}", state->path, dojio::detail::describe(result.error()));
+                    fail_read(ring, std::move(state), std::move(message));
+                    return;
+                  }
+                  if (result->size == 0) {
+                    state->size = state->offset; // file shrank: stop here
+                    finish_read(ring, std::move(state));
+                    return;
+                  }
+                  state->data.append(result->buffer.data(), static_cast<std::size_t>(result->size));
+                  state->offset += result->size;
+                  read_next(ring, std::move(state));
+                });
+}
 
 } // namespace
 
@@ -34,13 +91,7 @@ Runtime::Runtime(dojio::RingEngine& engine, std::uint32_t threads)
     : engine_(engine), thread_count_(threads == 0 ? 1 : threads) {}
 
 Runtime::~Runtime() {
-  stopping_.store(true);
-  cv_.notify_all();
-  for (auto& thread : threads_) {
-    if (thread.joinable()) {
-      thread.join();
-    }
-  }
+  stop_workers();
   if (read_op_.value != 0) {
     engine_.cancel(read_op_);
     read_op_ = dojio::k_invalid_operation_id;
@@ -52,6 +103,16 @@ Runtime::~Runtime() {
   if (wake_write_ >= 0) {
     ::close(wake_write_); // C API boundary
     wake_write_ = -1;
+  }
+}
+
+void Runtime::stop_workers() {
+  stopping_.store(true);
+  cv_.notify_all();
+  for (auto& thread : threads_) {
+    if (thread.joinable()) {
+      thread.join();
+    }
   }
 }
 
@@ -78,88 +139,45 @@ void Runtime::disarm() {
     const ssize_t written = ::write(wake_write_, &byte, 1); // C API boundary
     (void)written; // a full pipe already has a byte ready for the pending read
   }
+  // Join the worker pool before returning: the caller tears the server down as
+  // soon as this returns, and a worker job may still reference its state.
+  stop_workers();
 }
 
-void Runtime::read_file_async(std::string path, std::function<void(Result<std::string>)> callback) {
+void Runtime::read_file_async(std::string path, UniqueFunction<void(Result<std::string>)> callback) {
   // Runs on the event-loop thread so every dojio operation is submitted there.
   post([this, path = std::move(path), callback = std::move(callback)]() mutable {
-    auto state = std::make_shared<AsyncRead>();
+    dojio::SharedValue<AsyncRead> state = dojio::SharedValue<AsyncRead>::make(std::pmr::new_delete_resource());
     state->path = std::move(path);
     state->callback = std::move(callback);
-
-    auto close_then = [this, state](std::function<void()> then) {
-      if (state->fd) {
-        const auto fd = state->fd;
-        state->fd = dojio::FileDescriptor{};
-        engine_.submit(dojio::close(fd),
-                       [then = std::move(then)](dojio::RingEngine&, dojio::Result<dojio::CloseResult>) mutable { then(); });
-      } else {
-        then();
-      }
-    };
-    auto fail = [close_then, state](std::string message) mutable {
-      auto callback = state->callback;
-      close_then([callback, message = std::move(message)]() mutable { callback(tl::unexpected(std::move(message))); });
-    };
-    auto finish = [close_then, state]() mutable {
-      auto callback = state->callback;
-      auto data = std::move(state->data);
-      close_then([callback, data = std::move(data)]() mutable { callback(std::move(data)); });
-    };
-
-    // Reads the file in 1 MiB chunks until the stat size is reached (or EOF).
-    state->advance = [this, state, fail, finish]() mutable {
-      if (state->offset >= state->size) {
-        finish();
-        return;
-      }
-      const std::uint64_t remaining = state->size - state->offset;
-      const std::size_t chunk = static_cast<std::size_t>(std::min<std::uint64_t>(remaining, 1U << 20));
-      std::string buffer(chunk, '\0');
-      engine_.submit(dojio::pread(state->fd, state->offset, std::move(buffer)),
-                     [this, state, fail, finish](dojio::RingEngine&,
-                                                 dojio::Result<dojio::PreadResult<std::string>> r) mutable {
-                       if (!r.has_value()) {
-                         fail(fmt::format("read {}: {}", state->path, dojio::detail::describe(r.error())));
-                         return;
-                       }
-                       if (r->size == 0) {
-                         state->size = state->offset; // file shrank: stop here
-                         finish();
-                         return;
-                       }
-                       state->data.append(r->buffer.data(), static_cast<std::size_t>(r->size));
-                       state->offset += r->size;
-                       state->advance();
-                     });
-    };
-
     engine_.submit(dojio::open_at(state->path, O_RDONLY | O_CLOEXEC),
-                   [this, state, fail](dojio::RingEngine&, dojio::Result<dojio::OpenAtResult> r) mutable {
-                     if (!r.has_value()) {
-                       fail(fmt::format("open {}: {}", state->path, dojio::detail::describe(r.error())));
+                   [state](dojio::RingEngine& ring, dojio::Result<dojio::OpenAtResult> result) mutable {
+                     if (!result.has_value()) {
+                       std::string message =
+                           fmt::format("open {}: {}", state->path, dojio::detail::describe(result.error()));
+                       fail_read(ring, std::move(state), std::move(message));
                        return;
                      }
-                     state->fd = r->fd;
-                     engine_.submit(dojio::fstat(state->fd),
-                                    [this, state, fail](dojio::RingEngine&,
-                                                        dojio::Result<dojio::FstatResult> st) mutable {
-                                      if (!st.has_value()) {
-                                        fail(fmt::format("stat {} failed", state->path));
-                                        return;
-                                      }
-                                      state->size = static_cast<std::uint64_t>(st->st_size);
-                                      state->data.clear();
-                                      if (state->size > 0) {
-                                        state->data.reserve(static_cast<std::size_t>(state->size));
-                                      }
-                                      state->advance();
-                                    });
+                     state->fd = result->fd;
+                     ring.submit(dojio::fstat(state->fd),
+                                 [state](dojio::RingEngine& ring2, dojio::Result<dojio::FstatResult> info) mutable {
+                                   if (!info.has_value()) {
+                                     std::string message = fmt::format("stat {} failed", state->path);
+                                     fail_read(ring2, std::move(state), std::move(message));
+                                     return;
+                                   }
+                                   state->size = static_cast<std::uint64_t>(info->st_size);
+                                   state->data.clear();
+                                   if (state->size > 0) {
+                                     state->data.reserve(static_cast<std::size_t>(state->size));
+                                   }
+                                   read_next(ring2, std::move(state));
+                                 });
                    });
   });
 }
 
-void Runtime::submit(std::function<void()> job) {
+void Runtime::submit(UniqueFunction<void()> job) {
   {
     std::lock_guard lock{mutex_};
     jobs_.push_back(std::move(job));
@@ -167,7 +185,7 @@ void Runtime::submit(std::function<void()> job) {
   cv_.notify_one();
 }
 
-void Runtime::post(std::function<void()> completion) {
+void Runtime::post(UniqueFunction<void()> completion) {
   {
     std::lock_guard lock{mutex_};
     completions_.push_back(std::move(completion));
@@ -179,7 +197,7 @@ void Runtime::post(std::function<void()> completion) {
 
 void Runtime::worker_loop() {
   for (;;) {
-    std::function<void()> job;
+    UniqueFunction<void()> job;
     {
       std::unique_lock lock{mutex_};
       cv_.wait(lock, [this] { return stopping_.load() || !jobs_.empty(); });
@@ -204,10 +222,11 @@ void Runtime::arm_read() {
     return;
   }
   std::array<std::uint8_t, 256> buffer{};
-  read_op_ = engine_.submit(dojio::read(dojio::FileDescriptor{wake_read_}, buffer),
-                            [this](dojio::RingEngine&, dojio::Result<dojio::ReadResult<std::array<std::uint8_t, 256>>> result) {
-                              on_read(std::move(result));
-                            });
+  read_op_ = engine_.submit(
+      dojio::read(dojio::FileDescriptor{wake_read_}, buffer),
+      [this](dojio::RingEngine&, dojio::Result<dojio::ReadResult<std::array<std::uint8_t, 256>>> result) {
+        on_read(std::move(result));
+      });
 }
 
 void Runtime::on_read(dojio::Result<dojio::ReadResult<std::array<std::uint8_t, 256>>> result) {
@@ -221,7 +240,7 @@ void Runtime::on_read(dojio::Result<dojio::ReadResult<std::array<std::uint8_t, 2
   std::array<char, 512> drain{};
   while (::read(wake_read_, drain.data(), drain.size()) > 0) { // C API boundary
   }
-  std::deque<std::function<void()>> completions;
+  std::deque<UniqueFunction<void()>> completions;
   {
     std::lock_guard lock{mutex_};
     completions.swap(completions_);
