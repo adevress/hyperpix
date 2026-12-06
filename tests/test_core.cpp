@@ -166,5 +166,7 @@ TEST_CASE("form, cookie and escaping helpers") {
   CHECK(escaped.find(">") == std::string::npos);
   CHECK(escaped.find("\\u003c") != std::string::npos);
   CHECK(mime_type_for("photo.JPG") == "image/jpeg");
+  CHECK(mime_type_for("image.jxl") == "image/jxl");
+  CHECK(mime_type_for("image.heic") == "image/heic");
   CHECK(file_extension("archive.tar.gz") == "gz");
 }

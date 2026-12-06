@@ -499,7 +499,7 @@ TEST_CASE("http: a single asset can be shared through a public link") {
 
   const auto public_page = dispatch_route(app, hyperpix::test::make_request("GET", "/share/" + shares.front().key));
   REQUIRE(public_page.status == 200);
-  CHECK(public_page.body.find("/api/share/" + shares.front().key + "/original/" + asset.id) != std::string::npos);
+  CHECK(public_page.body.find("/api/share/" + shares.front().key + "/preview/" + asset.id) != std::string::npos);
 }
 
 TEST_CASE("http: albums can be shared from the album page dialog") {

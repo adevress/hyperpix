@@ -1,40 +1,124 @@
 #include "imaging.hpp"
 
 #include "util.hpp"
+#include "vips_runtime.hpp"
 
 #include <algorithm>
 #include <array>
 #include <charconv>
 #include <cmath>
-#include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <memory>
+#include <string>
 #include <system_error>
 #include <vector>
 
 #include <libexif/exif-data.h>
 #include <libexif/exif-entry.h>
 #include <libexif/exif-tag.h>
-#include <webp/decode.h>
-
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wunused-but-set-variable"
-#pragma GCC diagnostic ignored "-Wcast-qual"
-#pragma GCC diagnostic ignored "-Wsign-compare"
-#pragma GCC diagnostic ignored "-Wtype-limits"
-#define STB_IMAGE_IMPLEMENTATION
-#define STB_IMAGE_WRITE_IMPLEMENTATION
-#define STB_IMAGE_RESIZE_IMPLEMENTATION
-#include "stb_image.h"
-#include "stb_image_resize2.h"
-#include "stb_image_write.h"
-#pragma GCC diagnostic pop
+#include <vips/vips.h>
 
 #include <fmt/format.h>
 
 namespace hyperpix {
 
 namespace {
+
+/// Initialises libvips exactly once, on first use, through vips_ensure().
+void ensure_vips() { vips_ensure(); }
+
+/// Image formats hyperpix renders derivatives for: JPEG, JXL, HEIC/HEIF, PNG
+/// and WebP. Everything else is stored as-is (downloadable) without thumbnails.
+[[nodiscard]] bool is_supported_image(std::string_view mime) {
+  static constexpr std::array<std::string_view, 9> k_supported = {
+      "image/jpeg", "image/jpg",       "image/png",  "image/webp", "image/jxl",
+      "image/heic", "image/heif",      "image/heic-sequence", "image/heif-sequence",
+  };
+  return std::find(k_supported.begin(), k_supported.end(), mime) != k_supported.end();
+}
+
+/// stb_image rejected images larger than STBI_MAX_DIMENSIONS (1 << 24) per side.
+/// Keep the same decompression-bomb guard; libvips only reads the header until
+/// pixels are requested, so the check is cheap.
+constexpr int k_max_dimension = 1 << 24;
+
+struct VipsImageDeleter {
+  void operator()(VipsImage* image) const {
+    if (image != nullptr) {
+      g_object_unref(image);
+    }
+  }
+};
+using VipsImagePtr = std::unique_ptr<VipsImage, VipsImageDeleter>;
+
+/// Encodes `image` as JPEG into a std::string. Returns an empty string on error.
+[[nodiscard]] std::string encode_jpeg(VipsImage* image, int quality) {
+  void* buffer = nullptr;
+  size_t length = 0;
+  if (vips_jpegsave_buffer(image, &buffer, &length, "Q", quality, "strip", TRUE, "optimize-coding", TRUE,
+                           nullptr) != 0) {
+    return {};
+  }
+  std::string output(static_cast<const char*>(buffer), length);
+  g_free(buffer);
+  return output;
+}
+
+/// Decodes `bytes` and renders it as a JPEG no larger than `max_dimension` on
+/// either side (never upscaling). Uses libvips shrink-on-load, so a large JPEG
+/// or HEIC is decoded directly at the target scale instead of at full size.
+[[nodiscard]] std::string render_thumbnail(std::string_view bytes, int max_dimension, int quality) {
+  vips_error_clear();
+  VipsImage* thumb = nullptr;
+  if (vips_thumbnail_buffer(const_cast<char*>(bytes.data()), bytes.size(), &thumb, max_dimension, "height",
+                            max_dimension, "size", VIPS_SIZE_DOWN, nullptr) != 0) {
+    vips_error_clear();
+    return {};
+  }
+
+  std::vector<VipsImagePtr> owned;
+  auto keep = [&owned](VipsImage* image) {
+    owned.emplace_back(image);
+    return image;
+  };
+  VipsImage* current = keep(thumb);
+
+  // Drop alpha (RGBA/grey+alpha) to match stb_image's req_comp=3 behaviour of
+  // producing a flat RGB image.
+  const int bands = vips_image_get_bands(current);
+  if (bands == 2 || bands == 4) {
+    VipsImage* without_alpha = nullptr;
+    if (vips_extract_band(current, &without_alpha, 0, "n", bands - 1, nullptr) != 0) {
+      vips_error_clear();
+      return {};
+    }
+    current = keep(without_alpha);
+  }
+
+  // Colour-manage to sRGB (also expands 1-band grey to RGB) so the JPEG encoder
+  // always receives a browser-correct sRGB image.
+  VipsImage* srgb = nullptr;
+  if (vips_colourspace(current, &srgb, VIPS_INTERPRETATION_sRGB, nullptr) != 0) {
+    vips_error_clear();
+    return {};
+  }
+  current = keep(srgb);
+
+  // Force 8-bit samples (JPEG has no 16-bit path).
+  if (vips_image_get_format(current) != VIPS_FORMAT_UCHAR) {
+    VipsImage* eight_bit = nullptr;
+    if (vips_cast(current, &eight_bit, VIPS_FORMAT_UCHAR, nullptr) != 0) {
+      vips_error_clear();
+      return {};
+    }
+    current = keep(eight_bit);
+  }
+
+  std::string output = encode_jpeg(current, quality);
+  vips_error_clear();
+  return output;
+}
 
 std::string exif_tag(ExifData* data, ExifTag tag) {
   if (data == nullptr) {
@@ -107,29 +191,6 @@ double gps_coordinate(ExifData* data, ExifTag tag, ExifTag ref_tag, const char* 
   return coordinate;
 }
 
-// C API boundary: stb_image_write's callback signature
-void jpeg_writer(void* context, void* data, int size) {
-  auto* out = static_cast<std::string*>(context);
-  if (size > 0) {
-    out->append(static_cast<const char*>(data), static_cast<std::size_t>(size));
-  }
-}
-
-std::string encode_resized(const std::uint8_t* rgba, std::int32_t width, std::int32_t height,
-                           std::int32_t max_dimension, std::int32_t quality) {
-  const double scale = std::min(1.0, static_cast<double>(max_dimension) / static_cast<double>(std::max(width, height)));
-  const std::int32_t target_w = std::max<std::int32_t>(1, static_cast<std::int32_t>(std::lround(static_cast<double>(width) * scale)));
-  const std::int32_t target_h = std::max<std::int32_t>(1, static_cast<std::int32_t>(std::lround(static_cast<double>(height) * scale)));
-  std::vector<std::uint8_t> resized(static_cast<std::size_t>(target_w) * static_cast<std::size_t>(target_h) * 3U);
-  if (stbir_resize_uint8_linear(rgba, width, height, 0, resized.data(), target_w, target_h, 0, STBIR_RGB) == nullptr) {
-    return {};
-  }
-  std::string output;
-  stbi_write_jpg_to_func(jpeg_writer, &output, target_w, target_h, 3, resized.data(),
-                         static_cast<int>(quality)); // C API boundary
-  return output;
-}
-
 void hsv_to_rgb(double h, double s, double v, std::uint8_t* rgb) {
   h = std::fmod(h, 360.0);
   const double c = v * s;
@@ -166,39 +227,39 @@ void hsv_to_rgb(double h, double s, double v, std::uint8_t* rgb) {
 
 DerivedImages derive_images(std::string_view bytes, std::string_view mime_type) {
   DerivedImages result;
-  if (starts_with(to_lower(std::string{mime_type}), "video/")) {
+  const std::string mime = to_lower(mime_type);
+  if (starts_with(mime, "video/")) {
     result.info.kind = AssetKind::Video;
     return result;
   }
-  int stb_width = 0; // C API boundary: stb_image writes int out-parameters
-  int stb_height = 0;
-  int stb_channels = 0;
-  unsigned char* decoded = stbi_load_from_memory(reinterpret_cast<const stbi_uc*>(bytes.data()), // C API boundary
-                                                 static_cast<int>(bytes.size()), &stb_width, &stb_height, &stb_channels, 3);
-  if (decoded != nullptr) {
-    result.info.width = static_cast<std::int32_t>(stb_width);
-    result.info.height = static_cast<std::int32_t>(stb_height);
-    result.info.kind = AssetKind::Image;
-    result.thumbnail_jpeg = encode_resized(decoded, result.info.width, result.info.height, 400, 82);
-    result.preview_jpeg = encode_resized(decoded, result.info.width, result.info.height, 1600, 88);
-    stbi_image_free(decoded);
+  if (bytes.empty() || !is_supported_image(mime)) {
     return result;
   }
-  // stb_image has no WebP decoder; fall back to libwebp for thumbnails.
-  if (WebPGetInfo(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size(), &stb_width, // C API boundary
-                  &stb_height) != 0 &&
-      stb_width > 0 && stb_height > 0) {
-    std::uint8_t* rgb = WebPDecodeRGB(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size(), // C API boundary
-                                      &stb_width, &stb_height);
-    if (rgb != nullptr) {
-      result.info.width = static_cast<std::int32_t>(stb_width);
-      result.info.height = static_cast<std::int32_t>(stb_height);
-      result.info.kind = AssetKind::Image;
-      result.thumbnail_jpeg = encode_resized(rgb, result.info.width, result.info.height, 400, 82);
-      result.preview_jpeg = encode_resized(rgb, result.info.width, result.info.height, 1600, 88);
-      WebPFree(rgb);
-    }
+
+  ensure_vips();
+  vips_error_clear();
+  VipsImage* probe = vips_image_new_from_buffer(bytes.data(), bytes.size(), "", nullptr);
+  if (probe == nullptr) {
+    vips_error_clear();
+    return result;
   }
+  const int width = vips_image_get_width(probe);
+  const int height = vips_image_get_height(probe);
+  const bool swap = vips_image_get_orientation_swap(probe) != 0;
+  g_object_unref(probe);
+  if (width <= 0 || height <= 0 || width > k_max_dimension || height > k_max_dimension) {
+    return result;
+  }
+
+  result.info.width = swap ? height : width;
+  result.info.height = swap ? width : height;
+  result.thumbnail_jpeg = render_thumbnail(bytes, 400, 82);
+  result.preview_jpeg = render_thumbnail(bytes, 1600, 88);
+  if (result.thumbnail_jpeg.empty() && result.preview_jpeg.empty()) {
+    result.info = {};
+    return result;
+  }
+  result.info.kind = AssetKind::Image;
   return result;
 }
 
@@ -236,6 +297,7 @@ Exif read_exif(std::string_view bytes) {
 }
 
 std::string render_demo_jpeg(std::uint32_t width, std::uint32_t height, std::uint32_t seed) {
+  ensure_vips();
   std::vector<std::uint8_t> pixels(static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 3U);
   const double hue = static_cast<double>(seed * 47U % 360U);
   for (std::uint32_t y = 0; y < height; y += 1) {
@@ -250,9 +312,18 @@ std::string render_demo_jpeg(std::uint32_t width, std::uint32_t height, std::uin
       hsv_to_rgb(hue + 60.0 * distance + 30.0 * wave, std::min(1.0, std::max(0.0, saturation)), std::min(1.0, value), rgb);
     }
   }
-  std::string output;
-  stbi_write_jpg_to_func(jpeg_writer, &output, static_cast<int>(width), static_cast<int>(height), 3, pixels.data(),
-                         88); // C API boundary
+
+  vips_error_clear();
+  VipsImage* image =
+      vips_image_new_from_memory_copy(pixels.data(), pixels.size(), static_cast<int>(width), static_cast<int>(height), 3,
+                                      VIPS_FORMAT_UCHAR);
+  if (image == nullptr) {
+    vips_error_clear();
+    return {};
+  }
+  std::string output = encode_jpeg(image, 88);
+  g_object_unref(image);
+  vips_error_clear();
   return output;
 }
 

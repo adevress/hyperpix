@@ -341,6 +341,7 @@ std::string mime_type_for(std::string_view name) {
   static const std::unordered_map<std::string, std::string> k_types = {
       {"jpg", "image/jpeg"},   {"jpeg", "image/jpeg"},  {"png", "image/png"},   {"gif", "image/gif"},
       {"webp", "image/webp"}, {"avif", "image/avif"}, {"heic", "image/heic"}, {"heif", "image/heif"},
+      {"jxl", "image/jxl"},
       {"tif", "image/tiff"},  {"tiff", "image/tiff"}, {"bmp", "image/bmp"},   {"svg", "image/svg+xml"},
       {"mp4", "video/mp4"},    {"mov", "video/quicktime"}, {"m4v", "video/x-m4v"},
       {"webm", "video/webm"}, {"3gp", "video/3gpp"},   {"avi", "video/x-msvideo"},
