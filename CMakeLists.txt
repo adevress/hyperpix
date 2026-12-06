@@ -200,6 +200,7 @@ add_library(hyperpix_core STATIC
   src/db.cpp
   src/library.cpp
   src/imaging.cpp
+  src/metadata.cpp
   src/render.cpp
   src/runtime.cpp
   src/app.cpp
@@ -264,13 +265,22 @@ if(BUILD_TESTING)
     target_link_libraries(${target_name} PRIVATE hyperpix_core doctest::doctest)
     target_compile_options(${target_name} PRIVATE ${HYPERPIX_FLAGS})
     target_link_options(${target_name} PRIVATE ${HYPERPIX_LINK_FLAGS})
+    # Unit tests read the reference pictures from test_data/ through this path.
+    target_compile_definitions(${target_name} PRIVATE HYPERPIX_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/test_data")
     add_test(NAME ${target_name}_exe COMMAND ${target_name})
     set_tests_properties(${target_name}_exe PROPERTIES LABELS "hyperpix;${label}")
   endfunction()
 
+  # Prints the metadata of a picture as JSON; used by the exiftool comparison.
+  add_executable(hyperpix_metadata_dump tests/metadata_dump.cpp)
+  target_link_libraries(hyperpix_metadata_dump PRIVATE hyperpix_core)
+  target_compile_options(hyperpix_metadata_dump PRIVATE ${HYPERPIX_FLAGS})
+  target_link_options(hyperpix_metadata_dump PRIVATE ${HYPERPIX_LINK_FLAGS})
+
   hyperpix_add_test(hyperpix_tests unit tests/test_core.cpp)
   hyperpix_add_test(hyperpix_user_tests unit tests/test_user.cpp)
   hyperpix_add_test(hyperpix_db_tests unit tests/test_db.cpp)
+  hyperpix_add_test(hyperpix_metadata_tests unit tests/test_metadata.cpp)
   hyperpix_add_test(hyperpix_http_tests integration tests/test_http.cpp)
   hyperpix_add_test(hyperpix_runtime_tests integration tests/test_runtime.cpp)
   hyperpix_add_test(hyperpix_ui_tests ui tests/test_ui.cpp)
@@ -287,6 +297,13 @@ if(BUILD_TESTING)
     add_test(NAME hyperpix_mobile_gui_tests
              COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/test_mobile_gui.py $<TARGET_FILE:hyperpix>)
     set_tests_properties(hyperpix_mobile_gui_tests PROPERTIES LABELS "hyperpix;gui;gui-mobile")
+
+    # Validates the metadata extractor against the reference `exiftool` (the
+    # test skips itself when exiftool is not installed).
+    add_test(NAME hyperpix_metadata_exiftool_tests
+             COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/test_metadata_exiftool.py
+                     $<TARGET_FILE:hyperpix_metadata_dump> ${PROJECT_SOURCE_DIR}/test_data)
+    set_tests_properties(hyperpix_metadata_exiftool_tests PROPERTIES LABELS "hyperpix;metadata;exiftool")
   endif()
 endif()
 

@@ -22,6 +22,8 @@
   libwebp,
   openssl,
   zlib,
+  # reference implementation used by the metadata check phase
+  exiftool,
   # embedded dependencies (CLI argument parsing and unit tests) whose source
   # trees are handed to CMake FetchContent so the sandboxed build never hits
   # the network
@@ -107,8 +109,12 @@ stdenv.mkDerivation {
     zlib
   ];
 
-  # the C++ tests are doctest binaries, the end-to-end tests are Python scripts
-  nativeCheckInputs = [ python3 ];
+  # the C++ tests are doctest binaries, the end-to-end tests are Python scripts,
+  # and the metadata tests compare against the reference exiftool
+  nativeCheckInputs = [
+    python3
+    exiftool
+  ];
 
   cmakeFlags = [
     "-DCMAKE_INSTALL_BINDIR=bin"
