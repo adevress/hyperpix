@@ -204,6 +204,7 @@ add_library(hyperpix_core STATIC
   src/models.cpp
   src/db.cpp
   src/library.cpp
+  src/progress.cpp
   src/imaging.cpp
   src/metadata.cpp
   src/render.cpp

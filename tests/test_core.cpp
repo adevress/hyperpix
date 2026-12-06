@@ -1,9 +1,12 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
+#include <unistd.h>
+
 #include "cli.hpp"
 #include "crypto.hpp"
 #include "models.hpp"
+#include "progress.hpp"
 #include "util.hpp"
 
 using hyperpix::Asset;
@@ -169,4 +172,19 @@ TEST_CASE("form, cookie and escaping helpers") {
   CHECK(mime_type_for("image.jxl") == "image/jxl");
   CHECK(mime_type_for("image.heic") == "image/heic");
   CHECK(file_extension("archive.tar.gz") == "gz");
+}
+
+TEST_CASE("progress: the bar is silent unless stderr is a terminal") {
+  hyperpix::ProgressBar bar{"scanning"};
+  // ctest wires stderr to a pipe, so rendering must stay disabled there; when
+  // the suite is run by hand on a terminal the bar is active but must not
+  // throw or leak a partial line.
+  CHECK(bar.active() == (::isatty(STDERR_FILENO) != 0));
+  bar.begin(0, "listing");
+  bar.begin(3, "a.jpg");
+  bar.update(1, 3, 0, "a.jpg");
+  bar.update(2, 3, 1, "b.jpg");
+  bar.update(3, 3, 2, "c.jpg");
+  bar.finish();
+  bar.finish(); // idempotent
 }

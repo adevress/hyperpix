@@ -89,6 +89,40 @@ TEST_CASE("user: the media directory is indexed in place; deletion keeps every f
   CHECK(std::filesystem::exists(upload->asset.original_path));
 }
 
+TEST_CASE("user: creating an account reports scan progress") {
+  hyperpix::test::TempDir dir;
+  const auto config = hyperpix::test::config_for(dir);
+  auto db = hyperpix::test::open_db(config);
+  const Dirs dirs = make_dirs(dir.path, "scan");
+  write_demo_jpeg(dirs.media + "/a.jpg", 21);
+  write_demo_jpeg(dirs.media + "/b.jpg", 22);
+  (void)hyperpix::write_file(dirs.media + "/readme.txt", "not a picture\n");
+
+  bool saw_listing = false;
+  std::uint64_t total = 0;
+  std::uint64_t indexed = 0;
+  std::uint64_t last_scanned = 0;
+  hyperpix::ScanProgressFn progress{[&](const hyperpix::ScanProgress& event) {
+    if (event.total == 0) { // the directory is still being listed
+      saw_listing = true;
+      CHECK(event.current == dirs.media);
+      return;
+    }
+    CHECK(event.scanned >= last_scanned); // monotonic
+    last_scanned = event.scanned;
+    total = event.total;
+    indexed = event.indexed;
+  }};
+
+  const auto created =
+      hyperpix::create_user(config, *db, "scan@test.local", dirs.media, dirs.data, false, &progress);
+  REQUIRE(created.has_value());
+  CHECK(saw_listing);
+  CHECK(total == 3); // both pictures and the text file are inspected
+  CHECK(indexed == 2);
+  CHECK(last_scanned == total);
+}
+
 TEST_CASE("user: the media and data directories can be changed with modify") {
   hyperpix::test::TempDir dir;
   const auto config = hyperpix::test::config_for(dir);

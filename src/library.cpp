@@ -261,7 +261,8 @@ Result<StoredAsset> store_asset_bytes(const Config& config, Database& db, const 
   return StoredAsset{.asset = std::move(asset), .duplicate = false};
 }
 
-Result<std::uint64_t> sync_directory(const Config& config, Database& db, const User& user, const std::string& dir) {
+Result<std::uint64_t> sync_directory(const Config& config, Database& db, const User& user, const std::string& dir,
+                                     ScanProgressFn* progress) {
   if (dir.empty()) {
     return 0;
   }
@@ -269,6 +270,13 @@ Result<std::uint64_t> sync_directory(const Config& config, Database& db, const U
   if (!std::filesystem::exists(dir, error) || !std::filesystem::is_directory(dir, error)) {
     return tl::unexpected(fmt::format("{} is not a directory", dir));
   }
+  auto report = [progress](std::uint64_t scanned, std::uint64_t total, std::uint64_t indexed, std::string current) {
+    if (progress != nullptr && *progress) {
+      (*progress)(ScanProgress{
+          .scanned = scanned, .total = total, .indexed = indexed, .current = std::move(current)});
+    }
+  };
+  report(0, 0, 0, dir); // the directory listing phase: total not known yet
   std::unordered_set<std::string> indexed;
   for (const auto& asset : db.all_assets(user.id)) {
     indexed.insert(asset.original_path);
@@ -277,8 +285,13 @@ Result<std::uint64_t> sync_directory(const Config& config, Database& db, const U
   if (!paths.has_value()) {
     return tl::unexpected(paths.error());
   }
+  const std::uint64_t total = paths->size();
   std::uint64_t added = 0;
+  std::uint64_t scanned = 0;
   for (const auto& path : *paths) {
+    scanned += 1;
+    // Report the file before the (potentially slow) read and thumbnail pass.
+    report(scanned, total, added, base_name(path));
     if (indexed.count(path) != 0) {
       continue;
     }
@@ -302,22 +315,24 @@ Result<std::uint64_t> sync_directory(const Config& config, Database& db, const U
       added += 1;
     }
   }
+  report(scanned, total, added, {});
   return added;
 }
 
-Result<std::uint64_t> sync_library(const Config& config, Database& db, const User& user) {
+Result<std::uint64_t> sync_library(const Config& config, Database& db, const User& user, ScanProgressFn* progress) {
   if (user.media_dir.empty()) {
     return 0;
   }
-  return sync_directory(config, db, user, user.media_dir);
+  return sync_directory(config, db, user, user.media_dir, progress);
 }
 
-Result<std::uint64_t> import_directory(const Config& config, Database& db, const User& user, const std::string& dir) {
-  return sync_directory(config, db, user, dir);
+Result<std::uint64_t> import_directory(const Config& config, Database& db, const User& user, const std::string& dir,
+                                       ScanProgressFn* progress) {
+  return sync_directory(config, db, user, dir, progress);
 }
 
 Result<User> create_user(const Config& config, Database& db, std::string_view email, std::string_view media_dir,
-                         std::string_view data_dir, bool admin) {
+                         std::string_view data_dir, bool admin, ScanProgressFn* progress) {
   if (!is_valid_email(email)) {
     return tl::unexpected(fmt::format("'{}' is not a valid email address", email));
   }
@@ -342,14 +357,14 @@ Result<User> create_user(const Config& config, Database& db, std::string_view em
   if (const auto stored = db.put_user(user); !stored.has_value()) {
     return tl::unexpected(stored.error());
   }
-  if (const auto indexed = sync_library(config, db, user); !indexed.has_value()) {
+  if (const auto indexed = sync_library(config, db, user, progress); !indexed.has_value()) {
     return tl::unexpected(indexed.error());
   }
   return user;
 }
 
 Result<User> modify_user(const Config& config, Database& db, std::string_view email, std::string_view media_dir,
-                        std::string_view data_dir) {
+                        std::string_view data_dir, ScanProgressFn* progress) {
   auto user = db.user_by_email(email);
   if (!user.has_value()) {
     return tl::unexpected(fmt::format("user {} not found", email));
@@ -365,7 +380,7 @@ Result<User> modify_user(const Config& config, Database& db, std::string_view em
     return tl::unexpected(stored.error());
   }
   if (media_changed) {
-    if (const auto indexed = sync_library(config, db, *user); !indexed.has_value()) {
+    if (const auto indexed = sync_library(config, db, *user, progress); !indexed.has_value()) {
       return tl::unexpected(indexed.error());
     }
   }

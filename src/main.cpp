@@ -21,6 +21,7 @@
 #include "db.hpp"
 #include "file_io.hpp"
 #include "library.hpp"
+#include "progress.hpp"
 #include "runtime.hpp"
 
 namespace {
@@ -203,7 +204,17 @@ std::int32_t run_user_command(const hyperpix::Config& config, hyperpix::Database
                               const hyperpix::CliOptions& cli) {
   switch (cli.command) {
   case hyperpix::Command::UserCreate: {
-    const auto user = hyperpix::create_user(config, db, cli.email, cli.media_dir, cli.data_dir, cli.admin);
+    hyperpix::ProgressBar progress{"scanning"};
+    hyperpix::ScanProgressFn on_progress{[&progress](const hyperpix::ScanProgress& event) {
+      if (event.total == 0) {
+        progress.begin(0, event.current);
+      } else {
+        progress.update(event.scanned, event.total, event.indexed, event.current);
+      }
+    }};
+    const auto user = hyperpix::create_user(config, db, cli.email, cli.media_dir, cli.data_dir, cli.admin,
+                                            progress.active() ? &on_progress : nullptr);
+    progress.finish();
     if (!user.has_value()) {
       fmt::print(stderr, "hyperpix: {}\n", user.error());
       return 1;
@@ -215,7 +226,17 @@ std::int32_t run_user_command(const hyperpix::Config& config, hyperpix::Database
     return 0;
   }
   case hyperpix::Command::UserModify: {
-    const auto user = hyperpix::modify_user(config, db, cli.email, cli.media_dir, cli.data_dir);
+    hyperpix::ProgressBar progress{"scanning"};
+    hyperpix::ScanProgressFn on_progress{[&progress](const hyperpix::ScanProgress& event) {
+      if (event.total == 0) {
+        progress.begin(0, event.current);
+      } else {
+        progress.update(event.scanned, event.total, event.indexed, event.current);
+      }
+    }};
+    const auto user = hyperpix::modify_user(config, db, cli.email, cli.media_dir, cli.data_dir,
+                                            progress.active() ? &on_progress : nullptr);
+    progress.finish();
     if (!user.has_value()) {
       fmt::print(stderr, "hyperpix: {}\n", user.error());
       return 1;
