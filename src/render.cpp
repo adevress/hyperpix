@@ -11,36 +11,42 @@ namespace {
 
 // Static assets are real files under embed/, pulled in at compile time with the
 // C23 `#embed` preprocessor directive (GCC 15+). Edit embed/*.css|js|svg.
-constexpr char k_app_css[] = {
+// The arrays are `unsigned char`: the bytes of a textual asset are not limited
+// to the range of a signed `char`, and list-initializing a signed array with
+// #embed bytes above 127 is a narrowing error on GCC 15.
+constexpr unsigned char k_app_css[] = {
 #embed "../embed/app.css"
 };
-constexpr char k_app_js[] = {
+constexpr unsigned char k_app_js[] = {
 #embed "../embed/app.js"
 };
-constexpr char k_htmx_js[] = {
+constexpr unsigned char k_htmx_js[] = {
 #embed "../embed/htmx.min.js"
 };
-constexpr char k_leaflet_js[] = {
+constexpr unsigned char k_leaflet_js[] = {
 #embed "../embed/leaflet.js"
 };
-constexpr char k_leaflet_css[] = {
+constexpr unsigned char k_leaflet_css[] = {
 #embed "../embed/leaflet.css"
 };
-constexpr char k_markercluster_js[] = {
+constexpr unsigned char k_markercluster_js[] = {
 #embed "../embed/leaflet.markercluster.js"
 };
-constexpr char k_markercluster_css[] = {
+constexpr unsigned char k_markercluster_css[] = {
 #embed "../embed/MarkerCluster.css"
 ,
 #embed "../embed/MarkerCluster.Default.css"
 };
-constexpr char k_map_js[] = {
+constexpr unsigned char k_map_js[] = {
 #embed "../embed/map.js"
 };
-constexpr char k_icon_svg[] = {
+constexpr unsigned char k_icon_svg[] = {
 #embed "../embed/icon.svg"
 };
 
+template <std::size_t N> std::string_view asset_view(const unsigned char (&data)[N]) {
+  return std::string_view{reinterpret_cast<const char*>(data), N};
+}
 
 const std::unordered_map<std::string, std::string>& icon_paths() {
   static const std::unordered_map<std::string, std::string> k_paths = {
@@ -519,16 +525,16 @@ std::string asset_viewer(const Config& config, const User& user, const Asset& as
       trash_confirm, icon("map", 16));
 }
 
-std::string_view app_css() { return std::string_view{k_app_css, sizeof(k_app_css)}; }
+std::string_view app_css() { return asset_view(k_app_css); }
 
-std::string_view app_js() { return std::string_view{k_app_js, sizeof(k_app_js)}; }
-std::string_view htmx_js() { return std::string_view{k_htmx_js, sizeof(k_htmx_js)}; }
-std::string_view leaflet_js() { return std::string_view{k_leaflet_js, sizeof(k_leaflet_js)}; }
-std::string_view leaflet_css() { return std::string_view{k_leaflet_css, sizeof(k_leaflet_css)}; }
-std::string_view markercluster_js() { return std::string_view{k_markercluster_js, sizeof(k_markercluster_js)}; }
-std::string_view markercluster_css() { return std::string_view{k_markercluster_css, sizeof(k_markercluster_css)}; }
-std::string_view map_js() { return std::string_view{k_map_js, sizeof(k_map_js)}; }
+std::string_view app_js() { return asset_view(k_app_js); }
+std::string_view htmx_js() { return asset_view(k_htmx_js); }
+std::string_view leaflet_js() { return asset_view(k_leaflet_js); }
+std::string_view leaflet_css() { return asset_view(k_leaflet_css); }
+std::string_view markercluster_js() { return asset_view(k_markercluster_js); }
+std::string_view markercluster_css() { return asset_view(k_markercluster_css); }
+std::string_view map_js() { return asset_view(k_map_js); }
 
-std::string_view icon_svg() { return std::string_view{k_icon_svg, sizeof(k_icon_svg)}; }
+std::string_view icon_svg() { return asset_view(k_icon_svg); }
 
 } // namespace hyperpix
