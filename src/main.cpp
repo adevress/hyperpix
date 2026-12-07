@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <optional>
+#include <sys/resource.h>
 #include <thread>
 #include <vector>
 
@@ -121,6 +122,32 @@ struct ServerContext {
   }
 };
 
+/// Size of every registered connection buffer; also the stride kiwaii uses to
+/// compute the io_uring memory pool (`max_connections * read_buffer_size`).
+constexpr std::uint32_t k_read_buffer_size = 16 * 1024;
+constexpr std::uint32_t k_default_max_connections = 1024;
+
+/// kiwaii registers one `read_buffer_size`-sized buffer per concurrent
+/// connection with io_uring (IORING_REGISTER_BUFFERS). That memory counts
+/// against RLIMIT_MEMLOCK, whose common default (8 MiB in containers and CI) is
+/// smaller than the 16 MiB of the default 1024-connection pool, so
+/// HttpServer::start() would fail there. Lower the pool to what the limit
+/// actually allows, keeping the default maximum when nothing constrains it.
+std::uint32_t effective_max_connections() {
+  rlimit limit{};
+  if (::getrlimit(RLIMIT_MEMLOCK, &limit) != 0 || limit.rlim_cur == RLIM_INFINITY) {
+    return k_default_max_connections;
+  }
+  // Headroom for the ring itself and any other locked pages of the process.
+  constexpr std::uint64_t k_reserve = 2ULL * 1024 * 1024;
+  const std::uint64_t bytes = static_cast<std::uint64_t>(limit.rlim_cur);
+  if (bytes <= k_reserve) {
+    return 1;
+  }
+  const auto fits = static_cast<std::uint32_t>((bytes - k_reserve) / k_read_buffer_size);
+  return std::min(k_default_max_connections, std::max<std::uint32_t>(fits, 1));
+}
+
 /// Runs one engine + server per listen endpoint (each engine has its own
 /// worker pool but shares the RocksDB store), until a signal stops them.
 std::int32_t run_server(const hyperpix::Config& config, hyperpix::Database& db,
@@ -152,7 +179,8 @@ std::int32_t run_server(const hyperpix::Config& config, hyperpix::Database& db,
       options.server_name = "hyperpix/0.1";
       options.max_body_size = config.max_upload_bytes + 1024 * 1024;
       options.max_header_size = 64 * 1024;
-      options.max_connections = 1024;
+      options.read_buffer_size = k_read_buffer_size;
+      options.max_connections = effective_max_connections();
       options.compression = true;
       options.compression_min_size = 2048;
       options.keep_alive_timeout = std::chrono::milliseconds{75000};
