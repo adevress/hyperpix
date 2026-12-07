@@ -7,17 +7,17 @@
         ]
       },
       "locked": {
-        "lastModified": 1796590143,
-        "narHash": "sha256-WUnp+9T3v/7xq9k3sQbkFIS4hqaOojzCR3HRBbktksc=",
+        "lastModified": 1796676921,
+        "narHash": "sha256-aoagLGKa84gaJMUHYmLf8fM/o1wJgw0xyLRlglCUoFk=",
         "owner": "radiostreams",
         "repo": "dojio",
-        "rev": "c8e001377dca83b2cd88a8bb42709b5e334f1bae",
+        "rev": "909f620c338c23d4b220e9f6ffa123201a4a9eb0",
         "type": "github"
       },
       "original": {
         "owner": "radiostreams",
         "repo": "dojio",
-        "rev": "c8e001377dca83b2cd88a8bb42709b5e334f1bae",
+        "rev": "909f620c338c23d4b220e9f6ffa123201a4a9eb0",
         "type": "github"
       }
     },

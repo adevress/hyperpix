@@ -110,7 +110,7 @@ while **key ranks** (`inv`) use big-endian. Counter values (see
 | 3 | `original_name` | `str` | |
 | 4 | `original_path` | `str` | Absolute path on disk. |
 | 5 | `mime_type` | `str` | |
-| 6 | `checksum` | `str` | SHA-256 hex; may be empty. |
+| 6 | `checksum` | `str` | BLAKE2s-256 hex; may be empty. |
 | 7 | `thumbnail_path` | `str` | May be empty. |
 | 8 | `preview_path` | `str` | May be empty. |
 | 9 | `file_size` | `u64` | bytes |

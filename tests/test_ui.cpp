@@ -212,7 +212,7 @@ TEST_CASE("imaging: WebP images produce a JPEG thumbnail") {
   const std::string webp(reinterpret_cast<const char*>(encoded), size);
   WebPFree(encoded);
 
-  const hyperpix::DerivedImages derived = hyperpix::derive_images(webp, "image/webp");
+  const hyperpix::DerivedThumbnail derived = hyperpix::derive_thumbnail(webp, "image/webp");
   CHECK(derived.info.kind == AssetKind::Image);
   CHECK(derived.info.width == 16);
   CHECK(derived.info.height == 16);
@@ -255,7 +255,7 @@ TEST_CASE("imaging: HEIC/HEIF images produce a JPEG thumbnail") {
     return; // libheif encoder unavailable in this build
   }
   for (const std::string_view mime : {"image/heic", "image/heif"}) {
-    const hyperpix::DerivedImages derived = hyperpix::derive_images(heic, mime);
+    const hyperpix::DerivedThumbnail derived = hyperpix::derive_thumbnail(heic, mime);
     CHECK(derived.info.kind == AssetKind::Image);
     CHECK(derived.info.width == 32);
     CHECK(derived.info.height == 24);
@@ -274,7 +274,7 @@ TEST_CASE("imaging: JXL images produce a JPEG thumbnail") {
   if (jxl.empty()) {
     return; // libjxl encoder unavailable in this build
   }
-  const hyperpix::DerivedImages derived = hyperpix::derive_images(jxl, "image/jxl");
+  const hyperpix::DerivedThumbnail derived = hyperpix::derive_thumbnail(jxl, "image/jxl");
   CHECK(derived.info.kind == AssetKind::Image);
   CHECK(derived.info.width == 32);
   CHECK(derived.info.height == 24);
@@ -287,7 +287,7 @@ TEST_CASE("imaging: unsupported image formats are ignored") {
   // TIFF/GIF/SVG are intentionally out of scope: the asset is still stored, but
   // no derivatives are generated (kind stays Other).
   for (const std::string_view mime : {"image/tiff", "image/gif", "image/svg+xml", "image/bmp"}) {
-    const hyperpix::DerivedImages derived = hyperpix::derive_images("not a real image", mime);
+    const hyperpix::DerivedThumbnail derived = hyperpix::derive_thumbnail("not a real image", mime);
     CHECK(derived.info.kind == AssetKind::Other);
     CHECK(derived.info.width == 0);
     CHECK(derived.info.height == 0);

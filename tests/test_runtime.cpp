@@ -38,7 +38,7 @@ TEST_CASE("runtime: pictures are read through the dojio async path") {
   REQUIRE(runtime.start());
   runtime.arm();
 
-  auto outcome = dojio::SharedValue<ReadOutcome>::make(std::pmr::new_delete_resource());
+  auto outcome = dojio::SharedValue<ReadOutcome>::make_with_allocator(std::pmr::new_delete_resource());
   runtime.read_file_async(path, [outcome](hyperpix::Result<std::string> data) {
     if (data.has_value()) {
       outcome->result = std::move(*data);
@@ -65,7 +65,7 @@ TEST_CASE("runtime: a missing file reports an error instead of hanging") {
   REQUIRE(runtime.start());
   runtime.arm();
 
-  auto outcome = dojio::SharedValue<ReadOutcome>::make(std::pmr::new_delete_resource());
+  auto outcome = dojio::SharedValue<ReadOutcome>::make_with_allocator(std::pmr::new_delete_resource());
   runtime.read_file_async(dir.path + "/does-not-exist.bin", [outcome](hyperpix::Result<std::string> data) {
     if (!data.has_value()) {
       outcome->error = data.error();

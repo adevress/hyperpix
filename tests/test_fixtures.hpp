@@ -17,6 +17,7 @@
 #include "db.hpp"
 #include "file_io.hpp"
 #include "imaging.hpp"
+#include "library.hpp"
 #include "util.hpp"
 
 namespace hyperpix::test {
@@ -102,15 +103,40 @@ inline Asset make_asset(const Config& config, Database& db, const std::string& o
   asset.uploaded_at = now_ms();
   asset.updated_at = asset.uploaded_at;
   asset.kind = kind;
-  asset.checksum = sha256_hex(asset.id);
+  asset.checksum = blake2s_hex(asset.id);
   if (write_bytes && kind == AssetKind::Image) {
     const std::string jpeg = render_demo_jpeg(16, 16, static_cast<std::uint32_t>(taken_at % 97));
     asset.file_size = jpeg.size();
-    asset.checksum = sha256_hex(jpeg);
+    asset.checksum = blake2s_hex(jpeg);
     (void)write_file(asset.original_path, jpeg);
   }
   (void)db.put_asset(asset);
   return asset;
+}
+
+/// Synchronous test seam over the asynchronous scanner: creates a throwaway
+/// engine, starts an asynchronous scan of the user's media directory and drives
+/// it to completion.
+inline Result<ScanReport> scan_blocking(const Config& config, Database& db, const User& user,
+                                        ScanProgressFn* progress = nullptr) {
+  auto engine = dojio::RingEngine::create(dojio::RingEngineOptions{.entries = 2048});
+  if (!engine.has_value()) {
+    return tl::unexpected(std::string{"io_uring unavailable: "} + engine.error().message);
+  }
+  dojio::RingEngine* engine_ptr = engine->get();
+  Result<ScanReport> report = tl::unexpected(std::string{"scan did not complete"});
+  bool completed = false;
+  scan_library_async(*engine_ptr, config, db, user, progress,
+                     ScanDoneFn{[&report, &completed, engine_ptr](Result<ScanReport> outcome) {
+                       report = std::move(outcome);
+                       completed = true;
+                       engine_ptr->request_stop();
+                     }});
+  (*engine)->process(dojio::RingEngine::ProcessMode::Forever);
+  if (!completed) {
+    return tl::unexpected(std::string{"scan did not complete"});
+  }
+  return report;
 }
 
 inline HttpRequest make_request(const std::string& method, const std::string& path, std::string body = {},

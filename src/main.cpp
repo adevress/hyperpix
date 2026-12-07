@@ -68,6 +68,13 @@ struct ServerContext {
   dojio::OperationId rescan_timer{dojio::k_invalid_operation_id};
   bool stopping = false;
 
+  /// Accounts of the periodic rescan currently in flight, the index of the one
+  /// being scanned, and the accumulated report. They live here (on the event
+  /// loop) so the scan continuations can walk the list without blocking.
+  std::vector<hyperpix::User> rescan_users;
+  std::size_t rescan_index = 0;
+  hyperpix::ScanReport rescan_totals;
+
   /// Polls the stop flag every 200 ms and stops the server on a signal.
   void watch() {
     if (g_stop.load() || stopping) {
@@ -96,31 +103,48 @@ struct ServerContext {
                                  });
   }
 
-  /// Re-scans every account's media directory on the worker pool (a large
-  /// collection must not block the event loop).
+  /// Re-scans every account's media directory. The scan itself is asynchronous
+  /// (dojio continuations on this engine, CPU work on the scan's own threads),
+  /// so the event loop is never blocked; accounts are scanned one after the
+  /// other so two scans never overlap.
   void scan_accounts() {
-    runtime.submit([this]() {
-      hyperpix::ScanReport totals;
-      std::uint64_t accounts = 0;
-      for (const auto& user : db.users()) {
-        if (user.media_dir.empty()) {
-          continue;
-        }
-        accounts += 1;
-        if (const auto report = hyperpix::sync_library(config, db, user); report.has_value()) {
-          totals.added += report->added;
-          totals.updated += report->updated;
-        } else {
-          fmt::print(stderr, "hyperpix: rescan of {} failed: {}\n", user.media_dir, report.error());
-        }
+    rescan_users.clear();
+    for (const auto& user : db.users()) {
+      if (!user.media_dir.empty()) {
+        rescan_users.push_back(user);
       }
-      if (totals.added + totals.updated > 0) {
+    }
+    rescan_index = 0;
+    rescan_totals = {};
+    scan_next_account();
+  }
+
+  void scan_next_account() {
+    if (g_stop.load() || stopping) {
+      return;
+    }
+    if (rescan_index >= rescan_users.size()) {
+      if (rescan_totals.added + rescan_totals.updated > 0) {
         fmt::print(stderr, "hyperpix: rescan indexed {} new and {} changed file(s) across {} account(s)\n",
-                   totals.added, totals.updated, accounts);
+                   rescan_totals.added, rescan_totals.updated, rescan_users.size());
       }
-      // Re-arm the timer on the event-loop thread, now that the scan is over.
-      runtime.post([this, interval = config.rescan_interval_seconds]() { arm_rescan(interval); });
-    });
+      arm_rescan(config.rescan_interval_seconds);
+      return;
+    }
+    const std::size_t index = rescan_index;
+    rescan_index += 1;
+    hyperpix::scan_library_async(
+        engine, config, db, rescan_users[index], nullptr,
+        hyperpix::ScanDoneFn{[this, index](hyperpix::Result<hyperpix::ScanReport> report) {
+          if (report.has_value()) {
+            rescan_totals.added += report->added;
+            rescan_totals.updated += report->updated;
+          } else {
+            fmt::print(stderr, "hyperpix: rescan of {} failed: {}\n", rescan_users[index].media_dir,
+                       report.error());
+          }
+          scan_next_account();
+        }});
   }
 };
 
@@ -295,9 +319,29 @@ std::int32_t run_user_command(const hyperpix::Config& config, hyperpix::Database
         progress.update(event.scanned, event.total, event.indexed, event.current);
       }
     }};
-    const auto report =
-        hyperpix::sync_library(config, db, *user, progress.active() ? &on_progress : nullptr);
+    auto engine = dojio::RingEngine::create(dojio::RingEngineOptions{.entries = 4096});
+    if (!engine.has_value()) {
+      fmt::print(stderr, "hyperpix: io_uring unavailable: {}\n", engine.error().message);
+      return 1;
+    }
+    dojio::RingEngine* engine_ptr = engine->get();
+    hyperpix::Result<hyperpix::ScanReport> report =
+        tl::unexpected(std::string{"scan did not complete"});
+    bool completed = false;
+    hyperpix::scan_library_async(
+        *engine_ptr, config, db, *user, progress.active() ? &on_progress : nullptr,
+        hyperpix::ScanDoneFn{[&report, &completed, engine_ptr](
+                                 hyperpix::Result<hyperpix::ScanReport> outcome) {
+          report = std::move(outcome);
+          completed = true;
+          engine_ptr->request_stop();
+        }});
+    (*engine)->process(dojio::RingEngine::ProcessMode::Forever);
     progress.finish();
+    if (!completed) {
+      fmt::print(stderr, "hyperpix: scan did not complete\n");
+      return 1;
+    }
     if (!report.has_value()) {
       fmt::print(stderr, "hyperpix: {}\n", report.error());
       return 1;

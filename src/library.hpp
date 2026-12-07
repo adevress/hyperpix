@@ -18,6 +18,10 @@
 #include "unique_function.hpp"
 #include "util.hpp"
 
+namespace dojio {
+class RingEngine;
+} // namespace dojio
+
 namespace hyperpix {
 
 struct StoredAsset {
@@ -60,21 +64,30 @@ struct ScanProgress {
 /// bar). A null argument disables reporting entirely.
 using ScanProgressFn = UniqueFunction<void(const ScanProgress&)>;
 
-/// Indexes in place every media file below dir. Files already part of the
-/// user's library are skipped without being read when their size and
-/// modification time still match; a file whose tuple changed is re-indexed in
-/// place (same asset id, so albums, tags and favorites are kept). Returns the
-/// added/updated/skipped counts.
-[[nodiscard]] Result<ScanReport> sync_directory(const Config& config, Database& db, const User& user,
-                                                const std::string& dir, ScanProgressFn* progress = nullptr);
+/// Completion of an asynchronous scan: the report, or the error that stopped it.
+using ScanDoneFn = UniqueFunction<void(Result<ScanReport>)>;
 
-/// Indexes the user's media directory (a no-op when none is set).
-[[nodiscard]] Result<ScanReport> sync_library(const Config& config, Database& db, const User& user,
-                                              ScanProgressFn* progress = nullptr);
+/// Asynchronous, continuation-passing-style scan of one media directory.
+///
+/// Every I/O runs on `engine` as dojio continuations (a recursive directory
+/// listing, stat lanes and read lanes, all issued in parallel), so the call
+/// never blocks. The CPU-bound part (decode, thumbnail, EXIF, checksum, RocksDB)
+/// runs on a small thread pool and reports back through a dojio MPMC queue.
+///
+/// Identification is read-free: a file already indexed with the same
+/// `(path, mtime, size)` tuple is skipped without ever being opened. A file
+/// that changed is re-indexed in place (same asset id, album/tag/favorite kept);
+/// a new file is added. New files do not compute a checksum for identification
+/// (only the CPU stage checksums them, for the `ac:` index and upload naming).
+/// `on_done` is invoked once, on the engine thread, with the added/updated/
+/// skipped counts. `progress`, when non-null, must outlive the scan.
+void scan_directory_async(dojio::RingEngine& engine, const Config& config, Database& db, const User& user,
+                         std::string dir, ScanProgressFn* progress, ScanDoneFn on_done);
 
-/// Alias of sync_directory, kept for callers that import a specific folder.
-[[nodiscard]] Result<ScanReport> import_directory(const Config& config, Database& db, const User& user,
-                                                  const std::string& dir, ScanProgressFn* progress = nullptr);
+/// Asynchronous scan of the user's media directory (completes with an empty
+/// report when none is set).
+void scan_library_async(dojio::RingEngine& engine, const Config& config, Database& db, const User& user,
+                        ScanProgressFn* progress, ScanDoneFn on_done);
 
 /// Creates a user with no password (chosen on first login) and indexes its
 /// media directory as the collection. The email must be a valid email address;
