@@ -12,7 +12,7 @@
 
 namespace hyperpix {
 
-enum class Command : std::uint8_t { Help, Serve, UserCreate, UserModify, UserDelete, UserList, UserReset };
+enum class Command : std::uint8_t { Help, Serve, UserCreate, UserModify, UserDelete, UserList, UserReset, UserScan };
 
 struct CliOptions {
   Command command = Command::Help;

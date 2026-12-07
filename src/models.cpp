@@ -8,7 +8,7 @@ namespace hyperpix {
 
 namespace {
 
-constexpr std::uint8_t k_schema_version = 4;
+constexpr std::uint8_t k_schema_version = 5;
 
 class Encoder {
 public:
@@ -263,6 +263,8 @@ std::string encode_asset(const Asset& value) {
   out.str(value.description);
   out.i32(value.rating);
   out.strings(value.tags);
+  out.i64(value.source_mtime_ns);
+  out.i64(value.source_created_ms);
   return out.take();
 }
 
@@ -295,6 +297,10 @@ tl::expected<Asset, DecodeError> decode_asset(std::string_view data) {
   in.str(value.description);
   in.i32(value.rating);
   in.strings(value.tags);
+  if (version >= 5) {
+    in.i64(value.source_mtime_ns);
+    in.i64(value.source_created_ms);
+  }
   if (in.failed() || !in.at_end()) {
     return tl::unexpected("corrupt asset record");
   }

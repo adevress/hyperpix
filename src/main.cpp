@@ -100,21 +100,23 @@ struct ServerContext {
   /// collection must not block the event loop).
   void scan_accounts() {
     runtime.submit([this]() {
-      std::uint64_t added = 0;
+      hyperpix::ScanReport totals;
       std::uint64_t accounts = 0;
       for (const auto& user : db.users()) {
         if (user.media_dir.empty()) {
           continue;
         }
         accounts += 1;
-        if (const auto indexed = hyperpix::sync_library(config, db, user); indexed.has_value()) {
-          added += *indexed;
+        if (const auto report = hyperpix::sync_library(config, db, user); report.has_value()) {
+          totals.added += report->added;
+          totals.updated += report->updated;
         } else {
-          fmt::print(stderr, "hyperpix: rescan of {} failed: {}\n", user.media_dir, indexed.error());
+          fmt::print(stderr, "hyperpix: rescan of {} failed: {}\n", user.media_dir, report.error());
         }
       }
-      if (added > 0) {
-        fmt::print(stderr, "hyperpix: rescan indexed {} new file(s) across {} account(s)\n", added, accounts);
+      if (totals.added + totals.updated > 0) {
+        fmt::print(stderr, "hyperpix: rescan indexed {} new and {} changed file(s) across {} account(s)\n",
+                   totals.added, totals.updated, accounts);
       }
       // Re-arm the timer on the event-loop thread, now that the scan is over.
       runtime.post([this, interval = config.rescan_interval_seconds]() { arm_rescan(interval); });
@@ -273,6 +275,35 @@ std::int32_t run_user_command(const hyperpix::Config& config, hyperpix::Database
     fmt::print("updated user {} (media: {}, data: {}, {} asset(s))\n", user->email,
                user->media_dir.empty() ? "managed" : user->media_dir,
                user->data_dir.empty() ? "managed" : user->data_dir, stats.assets);
+    return 0;
+  }
+  case hyperpix::Command::UserScan: {
+    const auto user = db.user_by_email(cli.email);
+    if (!user.has_value()) {
+      fmt::print(stderr, "hyperpix: user {} not found\n", cli.email);
+      return 1;
+    }
+    if (user->media_dir.empty()) {
+      fmt::print(stderr, "hyperpix: user {} has no media directory to scan\n", user->email);
+      return 1;
+    }
+    hyperpix::ProgressBar progress{"scanning"};
+    hyperpix::ScanProgressFn on_progress{[&progress](const hyperpix::ScanProgress& event) {
+      if (event.total == 0) {
+        progress.begin(0, event.current);
+      } else {
+        progress.update(event.scanned, event.total, event.indexed, event.current);
+      }
+    }};
+    const auto report =
+        hyperpix::sync_library(config, db, *user, progress.active() ? &on_progress : nullptr);
+    progress.finish();
+    if (!report.has_value()) {
+      fmt::print(stderr, "hyperpix: {}\n", report.error());
+      return 1;
+    }
+    fmt::print("scanned {}: {} added, {} updated, {} unchanged\n", user->email, report->added,
+               report->updated, report->skipped);
     return 0;
   }
   case hyperpix::Command::UserReset: {

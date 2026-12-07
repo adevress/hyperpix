@@ -52,6 +52,8 @@ commands:
       --email EMAIL         account email (required)
       --mediadir DIR        new media directory, indexed in place (required)
       --datadir DIR         new internal content directory (required)
+  user scan --email EMAIL   re-scan the account media directory (changed files
+                            are re-indexed, unchanged ones are skipped)
   user delete --email EMAIL delete an account (pictures are kept on disk)
   user reset --email EMAIL  clear the password so it is chosen on next login
   user list                 list accounts
@@ -61,13 +63,25 @@ commands:
 | --- | --- | --- | --- |
 | `--db PATH` | every command | **yes** | RocksDB database directory. Created if missing. |
 | `--listen HOST:PORT` | `serve` | no | Listen address; repeatable. Defaults to `0.0.0.0:2283` when omitted. `HOST` may be empty (`:8080`) and the `PORT` may be given alone. |
-| `--email EMAIL` | `user add/modify/delete/reset` | yes | Account email; it is also the account name. |
+| `--email EMAIL` | `user add/modify/scan/delete/reset` | yes | Account email; it is also the account name. |
 | `--mediadir DIR` | `user add/modify` | yes | The account's **media directory**: all its photos and videos. Indexed in place. Validated as described below. |
 | `--datadir DIR` | `user add/modify` | yes | The account's **data directory**: Hyperpix-internal content (thumbnails, previews, ...). Must be a different, non-overlapping directory from `--mediadir`. Validated as described below. |
 | `--admin` | `user add` | no | Grants administrator rights (access to `/admin`). Without it the account is a regular user. |
 | `-h`, `--help` | — | no | Print usage and exit 0. |
 
 `user create` is accepted as an alias of `user add`.
+
+### On-demand media scan
+
+`user scan --email EMAIL` re-indexes one account's `media_dir` on the spot,
+without waiting for the periodic rescan. It is incremental: a file whose
+size, modification time and EXIF/metadata capture time (the change-detection
+tuple stored in the database) still match is **skipped without being read**;
+a file whose tuple changed is re-indexed in place (same asset id, so albums,
+tags and favorites are kept, and thumbnails/previews are regenerated), while a
+file dropped into the folder outside Hyperpix is added as new. The command
+reports `added`, `updated` and `unchanged` counts. Picture files are never
+deleted by a scan.
 
 Exit codes: `0` success, `1` runtime error (database, validation), `2` command
 line parsing error.
@@ -113,10 +127,13 @@ The listen host and port are **not** environment variables: they are the
 ### Periodic media rescan
 
 While the server runs, every account's `media_dir` is re-scanned for files added
-outside Hyperpix (an external copy, rsync, a camera import, ...). New pictures
-and videos are indexed exactly like at account creation (recursively, media
-extensions only, de-duplicated by checksum) and become visible without a
-restart.
+or changed outside Hyperpix (an external copy, rsync, a camera import, ...).
+New pictures and videos are indexed exactly like at account creation
+(recursively, media extensions only, de-duplicated by checksum) and become
+visible without a restart. A file already in the library is skipped without
+being read when its size and modification time still match the stored tuple;
+when the tuple changed it is re-indexed in place (same asset id). The same
+incremental scan can be triggered on demand with `user scan`.
 
 - Interval: `HYPERPIX_RESCAN_INTERVAL` seconds (default **600**, i.e. 10 min;
   `0` disables it).

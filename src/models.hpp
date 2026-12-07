@@ -78,6 +78,12 @@ struct Asset {
   std::string thumbnail_path;
   std::string preview_path;
   std::uint64_t file_size = 0;
+  /// Source-file tuple captured at the last indexing: size (`file_size`),
+  /// modification time (ns since the epoch) and EXIF/metadata capture time
+  /// (ms since the epoch). A rescan re-indexes a file only when one of them
+  /// differs from the on-disk file, so an unchanged picture is never re-read.
+  std::int64_t source_mtime_ns = 0;
+  std::int64_t source_created_ms = 0;
   std::int32_t width = 0;
   std::int32_t height = 0;
   std::int64_t taken_at = 0; // ms, used as the timeline sort key

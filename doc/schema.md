@@ -125,6 +125,8 @@ while **key ranks** (`inv`) use big-endian. Counter values (see
 | 18 | `description` | `str` | |
 | 19 | `rating` | `i32` | |
 | 20 | `tags` | `strings` | |
+| 21 | `source_mtime_ns` | `i64` | Present for **version ≥ 5**. Source-file modification time (`st_mtim`) at index time, ns since the epoch. |
+| 22 | `source_created_ms` | `i64` | Present for **version ≥ 5**. EXIF/metadata capture time at index time, ms since the epoch (`0` = none). |
 
 Embedded `exif` (field 17), in order:
 
@@ -340,7 +342,7 @@ Invariants the code relies on:
 
 ## Schema versioning
 
-- `k_schema_version` is `3`; every record starts with this byte.
+- `k_schema_version` is `5`; every record starts with this byte.
 - The decoder accepts any version in `[1, k_schema_version]` and only rejects a
   record whose version is out of that range or whose length does not match the
   expected field layout exactly.
@@ -349,8 +351,13 @@ Invariants the code relies on:
   `User.data_dir` (the account's internal content directory). `decode_user`
   reads `media_dir` for `version >= 2` and `data_dir` only for `version >= 3`,
   so v1/v2 user records still decode (their `data_dir` stays empty and the
-  instance-wide fallback directories are used). All other record types ignore
-  the version value beyond the range check.
+  instance-wide fallback directories are used).
+- Version 3 → 4 added `Exif.gps_valid` (distinguishes a real (0, 0) GPS point
+  from “no location”).
+- Version 4 → 5 added `Asset.source_mtime_ns` and `Asset.source_created_ms`, the
+  source-file change-detection tuple used by the media scan. Older asset records
+  decode with both at `0`, so the first rescan after the upgrade re-indexes them
+  once and fills the tuple in.
 - There is no in-place migration pass; new fields are handled at decode time.
 
 ## Data outside the database

@@ -32,7 +32,7 @@ cd build-agent && ctest -L hyperpix -V     # hyperpix only (fast, < 1s)
 | Target | Label | Coverage |
 | --- | --- | --- |
 | `hyperpix_tests` | `unit` | crypto, model codec, util helpers, CLI parsing |
-| `hyperpix_user_tests` | `unit` | user add/import/delete service |
+| `hyperpix_user_tests` | `unit` | user add/scan/import/delete service, change detection |
 | `hyperpix_db_tests` | `unit` | RocksDB indexes, state transitions, pagination, counters, albums, shares |
 | `hyperpix_http_tests` | `integration` | routing, auth/session, IDOR, upload/multi-add, public links |
 | `hyperpix_runtime_tests` | `integration` | dojio async whole-file read (chunked), error handling |
@@ -64,6 +64,7 @@ environment variable).
 ./build-agent/hyperpix --db /var/lib/hyperpix/db user add --email admin@example.com --mediadir /srv/pics --datadir /srv/hyperpix-data/admin --admin
 ./build-agent/hyperpix --db /var/lib/hyperpix/db user modify --email alice@example.com --mediadir /srv/new-pics --datadir /srv/hyperpix-data/alice
 ./build-agent/hyperpix --db /var/lib/hyperpix/db user reset  --email alice@example.com   # welcome page again
+./build-agent/hyperpix --db /var/lib/hyperpix/db user scan   --email alice@example.com   # re-index changed photos
 ./build-agent/hyperpix --db /var/lib/hyperpix/db user list
 ./build-agent/hyperpix --db /var/lib/hyperpix/db user delete --email alice@example.com
 ```

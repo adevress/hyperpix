@@ -25,6 +25,8 @@ std::string cli_usage() {
       "      --email EMAIL         account email (required)\n"
       "      --mediadir DIR        new media directory, indexed in place (required)\n"
       "      --datadir DIR         new internal content directory (required)\n"
+      "  user scan --email EMAIL   re-scan the account media directory (changed\n"
+      "                            files are re-indexed, unchanged ones are skipped)\n"
       "  user delete --email EMAIL delete an account (pictures are kept on disk)\n"
       "  user reset --email EMAIL  clear the password so it is chosen on next login\n"
       "  user list                 list accounts\n";
@@ -128,6 +130,13 @@ Result<CliOptions> parse_cli(std::int32_t argc, char** argv) {
     cli.command = Command::UserReset;
     if (cli.email.empty()) {
       return tl::unexpected("user reset requires --email");
+    }
+    return cli;
+  }
+  if (action == "scan") {
+    cli.command = Command::UserScan;
+    if (cli.email.empty()) {
+      return tl::unexpected("user scan requires --email");
     }
     return cli;
   }

@@ -92,6 +92,11 @@ TEST_CASE("cli: user add/delete/list and validation") {
   REQUIRE(reset.has_value());
   CHECK(reset->command == hyperpix::Command::UserReset);
   CHECK_FALSE(run_cli({"hyperpix", "user", "reset", "--db", "/db"}).has_value());
+  const auto scan = run_cli({"hyperpix", "user", "scan", "--db", "/db", "--email", "a@b.c"});
+  REQUIRE(scan.has_value());
+  CHECK(scan->command == hyperpix::Command::UserScan);
+  CHECK(scan->email == "a@b.c");
+  CHECK_FALSE(run_cli({"hyperpix", "user", "scan", "--db", "/db"}).has_value()); // email required
   CHECK(run_cli({"hyperpix", "--help"})->command == hyperpix::Command::Help);
 }
 
@@ -139,6 +144,8 @@ TEST_CASE("asset records survive an encode/decode round-trip") {
   asset.exif.model = "ILCE-7M4";
   asset.exif.iso = 400;
   asset.tags = {"travel", "family"};
+  asset.source_mtime_ns = 1'700'000'123'456'789;
+  asset.source_created_ms = 1'699'999'000'000;
 
   const std::string encoded = encode_asset(asset);
   const auto decoded = decode_asset(encoded);
@@ -150,6 +157,8 @@ TEST_CASE("asset records survive an encode/decode round-trip") {
   CHECK(decoded->favorite());
   CHECK(decoded->exif.model == "ILCE-7M4");
   CHECK(decoded->tags.size() == 2);
+  CHECK(decoded->source_mtime_ns == asset.source_mtime_ns);
+  CHECK(decoded->source_created_ms == asset.source_created_ms);
 }
 
 TEST_CASE("form, cookie and escaping helpers") {

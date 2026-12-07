@@ -13,7 +13,7 @@
 #include <filesystem>
 #include <memory_resource>
 #include <system_error>
-#include <unordered_set>
+#include <unordered_map>
 
 #include <dojio/dojio.hpp>
 #include <fmt/format.h>
@@ -186,14 +186,15 @@ void write_derived(const Config& config, const std::string& data_dir, Asset& ass
   }
 }
 
-/// Fills the common asset fields from raw bytes and the source path. `data_dir`
-/// is the account's internal directory, where derived images are written.
-Asset build_asset(const Config& config, Database& db, const std::string& owner_id, const std::string& path,
-                  const std::string& filename, std::string_view bytes, std::string_view mime,
-                  std::int64_t fallback_taken, const std::string& data_dir) {
+/// Fills the content-derived fields of `asset` from its raw bytes and source
+/// path, leaving identity and user-editable fields (id, flags, tags,
+/// description, rating, uploaded_at) to the caller. `data_dir` is the
+/// account's internal directory, where derived images are written;
+/// `mtime_ns` is the source file's modification time at index time.
+void fill_asset(Asset& asset, const Config& config, const std::string& owner_id, const std::string& path,
+                const std::string& filename, std::string_view bytes, std::string_view mime,
+                std::int64_t fallback_taken, const std::string& data_dir, std::int64_t mtime_ns) {
   const DerivedImages derived = derive_images(bytes, mime);
-  Asset asset;
-  asset.id = random_uuid();
   asset.owner_id = owner_id;
   asset.original_name = filename;
   asset.original_path = path;
@@ -205,16 +206,26 @@ Asset build_asset(const Config& config, Database& db, const std::string& owner_i
   asset.kind = derived.info.kind;
   // The capture time is read from the picture metadata itself (EXIF
   // DateTimeOriginal / HEIF Exif); the file mtime is not a capture time. No
-  // capture time puts the asset in the "Time unknown" bucket.
+  // capture time puts the asset in the "Time unknown" bucket. The same value
+  // is kept as the immutable `source_created_ms` component of the change
+  // tuple, so a later user edit of `taken_at` cannot fake a changed file.
   const PhotoMetadata metadata = extract_metadata(bytes, mime);
   asset.taken_at = metadata.created_at_ms();
-  asset.uploaded_at = now_ms();
-  asset.updated_at = asset.uploaded_at;
+  asset.source_created_ms = metadata.created_at_ms();
+  asset.source_mtime_ns = mtime_ns;
+  if (asset.uploaded_at == 0) {
+    asset.uploaded_at = now_ms();
+  }
+  asset.updated_at = now_ms();
   asset.exif = read_exif(bytes, mime);
   (void)fallback_taken;
   write_derived(config, data_dir, asset, derived);
-  (void)db;
-  return asset;
+}
+
+/// True when the on-disk tuple (size, mtime) still matches the indexed one, so
+/// the file does not need to be read at all.
+bool same_file_tuple(const Asset& asset, const FileStat& info) {
+  return asset.source_mtime_ns == info.mtime_ns && asset.file_size == info.size;
 }
 
 bool is_media(std::string_view mime) { return starts_with(mime, "image/") || starts_with(mime, "video/"); }
@@ -254,17 +265,24 @@ Result<StoredAsset> store_asset_bytes(const Config& config, Database& db, const 
   if (!write_file(target, bytes).has_value()) {
     return tl::unexpected(fmt::format("cannot write {}", target));
   }
-  Asset asset = build_asset(config, db, owner_id, target, base_name(target), bytes, mime_type, fallback_taken, data_dir);
+  std::int64_t mtime_ns = 0;
+  if (const auto info = stat_file(target); info.has_value()) {
+    mtime_ns = info->mtime_ns;
+  }
+  Asset asset;
+  asset.id = random_uuid();
+  fill_asset(asset, config, owner_id, target, base_name(target), bytes, mime_type, fallback_taken, data_dir, mtime_ns);
   if (const auto saved = db.put_asset(asset); !saved.has_value()) {
     return tl::unexpected(saved.error());
   }
   return StoredAsset{.asset = std::move(asset), .duplicate = false};
 }
 
-Result<std::uint64_t> sync_directory(const Config& config, Database& db, const User& user, const std::string& dir,
-                                     ScanProgressFn* progress) {
+Result<ScanReport> sync_directory(const Config& config, Database& db, const User& user, const std::string& dir,
+                                  ScanProgressFn* progress) {
+  ScanReport result;
   if (dir.empty()) {
-    return 0;
+    return result;
   }
   std::error_code error;
   if (!std::filesystem::exists(dir, error) || !std::filesystem::is_directory(dir, error)) {
@@ -277,57 +295,79 @@ Result<std::uint64_t> sync_directory(const Config& config, Database& db, const U
     }
   };
   report(0, 0, 0, dir); // the directory listing phase: total not known yet
-  std::unordered_set<std::string> indexed;
+  std::unordered_map<std::string, Asset> indexed;
   for (const auto& asset : db.all_assets(user.id)) {
-    indexed.insert(asset.original_path);
+    indexed.emplace(asset.original_path, asset);
   }
   const auto paths = list_directory_recursive(dir);
   if (!paths.has_value()) {
     return tl::unexpected(paths.error());
   }
   const std::uint64_t total = paths->size();
-  std::uint64_t added = 0;
   std::uint64_t scanned = 0;
   for (const auto& path : *paths) {
     scanned += 1;
-    // Report the file before the (potentially slow) read and thumbnail pass.
-    report(scanned, total, added, base_name(path));
-    if (indexed.count(path) != 0) {
-      continue;
-    }
+    // Report the file before the (potentially slow) stat and read pass.
+    report(scanned, total, result.added + result.updated, base_name(path));
     const std::string mime = mime_type_for(path);
     if (!is_media(mime)) {
+      continue;
+    }
+    const auto info = stat_file(path);
+    if (!info.has_value()) {
+      continue; // vanished or unreadable between the listing and the stat
+    }
+    const auto known = indexed.find(path);
+    const bool already_indexed = known != indexed.end();
+    // Already indexed and unchanged (same mtime and size): never re-read the
+    // file, so a rescan of a large collection only touches what moved.
+    if (already_indexed && same_file_tuple(known->second, *info)) {
+      result.skipped += 1;
       continue;
     }
     const auto content = read_file(path);
     if (!content.has_value() || content->empty()) {
       continue;
     }
-    if (const auto existing = db.asset_by_checksum(user.id, sha256_hex(*content));
-        existing.has_value() && !existing->trashed()) {
-      indexed.insert(path); // same content already indexed elsewhere
+    const std::string filename = std::filesystem::path(path).filename().string();
+    if (already_indexed) {
+      // The fast path above already proved the (mtime, size) tuple changed, so
+      // the picture was edited or replaced: re-index it in place, keeping its
+      // identity and user fields and refreshing the stored tuple.
+      const Asset& previous = known->second;
+      Asset updated = previous; // keep id, flags, tags, description, rating, uploaded_at
+      fill_asset(updated, config, user.id, path, filename, *content, mime, 0, user.data_dir, info->mtime_ns);
+      if (db.put_asset(updated, previous).has_value()) {
+        indexed[path] = updated;
+        result.updated += 1;
+      }
       continue;
     }
-    const std::string filename = std::filesystem::path(path).filename().string();
-    Asset asset = build_asset(config, db, user.id, path, filename, *content, mime, 0, user.data_dir);
+    if (const auto existing = db.asset_by_checksum(user.id, sha256_hex(*content));
+        existing.has_value() && !existing->trashed()) {
+      continue; // same content already indexed elsewhere
+    }
+    Asset asset;
+    asset.id = random_uuid();
+    fill_asset(asset, config, user.id, path, filename, *content, mime, 0, user.data_dir, info->mtime_ns);
     if (db.put_asset(asset).has_value()) {
-      indexed.insert(path);
-      added += 1;
+      indexed.emplace(path, asset);
+      result.added += 1;
     }
   }
-  report(scanned, total, added, {});
-  return added;
+  report(scanned, total, result.added + result.updated, {});
+  return result;
 }
 
-Result<std::uint64_t> sync_library(const Config& config, Database& db, const User& user, ScanProgressFn* progress) {
+Result<ScanReport> sync_library(const Config& config, Database& db, const User& user, ScanProgressFn* progress) {
   if (user.media_dir.empty()) {
-    return 0;
+    return ScanReport{};
   }
   return sync_directory(config, db, user, user.media_dir, progress);
 }
 
-Result<std::uint64_t> import_directory(const Config& config, Database& db, const User& user, const std::string& dir,
-                                       ScanProgressFn* progress) {
+Result<ScanReport> import_directory(const Config& config, Database& db, const User& user, const std::string& dir,
+                                    ScanProgressFn* progress) {
   return sync_directory(config, db, user, dir, progress);
 }
 

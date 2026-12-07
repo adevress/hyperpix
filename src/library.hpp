@@ -25,6 +25,16 @@ struct StoredAsset {
   bool duplicate = false;
 };
 
+/// Outcome of a media-directory scan. `added` counts files newly indexed,
+/// `updated` files that were already indexed but whose (path, mtime, size,
+/// capture time) tuple changed on disk, and `skipped` files already indexed
+/// with an unchanged tuple (they are not even re-read).
+struct ScanReport {
+  std::uint64_t added = 0;
+  std::uint64_t updated = 0;
+  std::uint64_t skipped = 0;
+};
+
 /// Stores one uploaded file. When media_dir is not empty the file is written
 /// there, otherwise into the managed originals directory. Derived images go
 /// into data_dir (the account's internal directory). `fallback_taken` is kept
@@ -50,19 +60,21 @@ struct ScanProgress {
 /// bar). A null argument disables reporting entirely.
 using ScanProgressFn = UniqueFunction<void(const ScanProgress&)>;
 
-/// Indexes in place every media file below dir that is not already part of the
-/// user's library (matching on the absolute path). Returns the number of newly
-/// indexed files.
-[[nodiscard]] Result<std::uint64_t> sync_directory(const Config& config, Database& db, const User& user,
-                                                   const std::string& dir, ScanProgressFn* progress = nullptr);
+/// Indexes in place every media file below dir. Files already part of the
+/// user's library are skipped without being read when their size and
+/// modification time still match; a file whose tuple changed is re-indexed in
+/// place (same asset id, so albums, tags and favorites are kept). Returns the
+/// added/updated/skipped counts.
+[[nodiscard]] Result<ScanReport> sync_directory(const Config& config, Database& db, const User& user,
+                                                const std::string& dir, ScanProgressFn* progress = nullptr);
 
 /// Indexes the user's media directory (a no-op when none is set).
-[[nodiscard]] Result<std::uint64_t> sync_library(const Config& config, Database& db, const User& user,
-                                                 ScanProgressFn* progress = nullptr);
+[[nodiscard]] Result<ScanReport> sync_library(const Config& config, Database& db, const User& user,
+                                              ScanProgressFn* progress = nullptr);
 
 /// Alias of sync_directory, kept for callers that import a specific folder.
-[[nodiscard]] Result<std::uint64_t> import_directory(const Config& config, Database& db, const User& user,
-                                                     const std::string& dir, ScanProgressFn* progress = nullptr);
+[[nodiscard]] Result<ScanReport> import_directory(const Config& config, Database& db, const User& user,
+                                                  const std::string& dir, ScanProgressFn* progress = nullptr);
 
 /// Creates a user with no password (chosen on first login) and indexes its
 /// media directory as the collection. The email must be a valid email address;

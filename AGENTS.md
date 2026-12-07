@@ -8,7 +8,7 @@
 - All blocking work (RocksDB, disk I/O, EXIF, thumbnails) runs on the worker pool;
   the dojio event loop only dispatches completions through the wakeup pipe.
 - Never use iostreams/fstream: use `fmt` for formatting and the `src/file_io.*`
-  POSIX helpers (or `Runtime::read_file_async`, dojio, when an engine is available).
+  dojio helpers (or `Runtime::read_file_async` on the event loop).
 - Frontend assets are real files under `embed/` (`app.css`, `app.js`,
   `htmx.min.js`, `icon.svg`) included with the C23 `#embed` directive; never
   inline CSS/JS as C++ strings.
