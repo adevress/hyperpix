@@ -104,7 +104,6 @@ strings fall back to the default. Booleans accept `1`, `true`, `yes` or `on`
 
 | Variable | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `HYPERPIX_WORKER_THREADS` | integer | `4` | Worker-pool size for blocking work (RocksDB, disk, EXIF, thumbnails). Clamped to ≥ 1. |
 | `HYPERPIX_SESSION_TTL` | integer (s) | `2592000` (30 days) | Session lifetime. |
 | `HYPERPIX_MAX_UPLOAD` | integer (bytes) | `536870912` (512 MiB) | Maximum accepted upload size. |
 | `HYPERPIX_TRASH_DAYS` | integer | `30` | Trash retention before permanent purge. |
@@ -137,15 +136,16 @@ incremental scan can be triggered on demand with `user scan`.
 
 - Interval: `HYPERPIX_RESCAN_INTERVAL` seconds (default **600**, i.e. 10 min;
   `0` disables it).
-- The scan runs on the **worker pool**, never on the event loop.
+- The scan runs **inline on the event loop**: hyperpix is single-threaded, so a
+  large scan briefly stalls request handling.
 - The timer is re-armed only **after** a scan completes (or fails), so a slow
   scan of a very large collection never overlaps the next one — the effective
   period is `max(interval, scan duration)`.
-- With several `--listen` addresses, only one listener arms the scanner, so the
-  collections are never scanned twice in parallel.
-- The **first** scan runs as soon as the server is listening (submitted to the
-  worker pool, never on the startup path), so a large collection does not delay
-  startup; subsequent scans follow every `HYPERPIX_RESCAN_INTERVAL` seconds.
+- The scanner is armed once, not per listener, so several `--listen` addresses
+  never scan the collections twice in parallel.
+- The **first** scan is queued (not run on the startup path) once the servers
+  are listening, so a large collection does not delay startup; subsequent scans
+  follow every `HYPERPIX_RESCAN_INTERVAL` seconds.
 
 Removed variables (no longer read): `HYPERPIX_DB_PATH` (use `--db`),
 `HYPERPIX_HOST`, `HYPERPIX_PORT`, `HYPERPIX_ADMIN_EMAIL`,
@@ -213,9 +213,8 @@ mkdir -p /srv/hyperpix/data /srv/pics /srv/hyperpix-data/admin /srv/alice /srv/h
 # list accounts
 ./build-agent/hyperpix --db /srv/hyperpix/data/db user list
 
-# run the server on port 8080 with two workers
+# run the server on port 8080
 HYPERPIX_DATA_DIR=/srv/hyperpix/data \
-HYPERPIX_WORKER_THREADS=2 \
 HYPERPIX_BASE_URL=https://photos.example.com \
 ./build-agent/hyperpix --db /srv/hyperpix/data/db serve --listen 0.0.0.0:8080
 ```

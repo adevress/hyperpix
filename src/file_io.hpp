@@ -1,7 +1,8 @@
 #pragma once
 
-/// Whole-file I/O through dojio (io_uring). Used by the worker pool and the
-/// CLI; HTTP media serving uses Runtime::read_file_async (dojio) instead.
+/// Whole-file I/O through dojio (io_uring). Used by the CLI and the inline
+/// server path; HTTP media serving uses Runtime::read_file_async (dojio)
+/// instead.
 
 #include <string>
 #include <string_view>

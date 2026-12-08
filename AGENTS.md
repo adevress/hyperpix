@@ -5,8 +5,13 @@
 - Fixed-size integer types except at C API boundaries.
 - No `using namespace`, no iostreams, use fmt for all formatting.
 - Use `tl::expected<T, Error>` for fallible operations, exceptions only for logic errors.
-- All blocking work (RocksDB, disk I/O, EXIF, thumbnails) runs on the worker pool;
-  the dojio event loop only dispatches completions through the wakeup pipe.
+- hyperpix is **single-threaded**: there is no worker pool and no `std::thread`.
+  All blocking work (RocksDB, disk I/O, EXIF, image decoding) runs inline on the
+  dojio event loop; completions are queued and drained through the wakeup pipe
+  so a completion never re-enters a dojio callback.
+- Image work (JPEG/PNG/WebP/HEIC -> WebP thumbnails and previews) lives in the
+  internal `imagekit/` shared library (Wuffs + libwebp + libde265); it owns no
+  threads and stages the full decoded frame in a `TMPDIR` scratch file.
 - Never use iostreams/fstream: use `fmt` for formatting and the `src/file_io.*`
   dojio helpers (or `Runtime::read_file_async` on the event loop).
 - Frontend assets are real files under `embed/` (`app.css`, `app.js`,

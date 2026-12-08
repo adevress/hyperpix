@@ -316,12 +316,12 @@ MediaResolution pick_media(const Asset& asset, std::string_view variant, bool do
                           ? asset.thumbnail_path
                           : (asset.preview_path.empty() ? asset.original_path : asset.preview_path);
     if (resolution.path == asset.thumbnail_path || resolution.path == asset.preview_path) {
-      resolution.mime = "image/jpeg";
+      resolution.mime = "image/webp";
     }
   } else if (variant == "preview") {
     resolution.path = asset.preview_path.empty() ? asset.original_path : asset.preview_path;
     if (resolution.path == asset.preview_path) {
-      resolution.mime = "image/jpeg";
+      resolution.mime = "image/webp";
     }
   } else {
     resolution.path = asset.original_path;
@@ -491,7 +491,7 @@ void App::handle(const kiwaii::http::Request& request, kiwaii::http::RequestResp
   copy.cookies = parse_cookies(request.header("cookie").value_or(""));
   copy.query_params = parse_form(copy.query);
 
-  // Media is served through dojio async reads: resolve access on a worker, then
+  // Media is served through dojio async reads: resolve access, then
   // open/fstat/pread the picture on the event loop and complete the response.
   if (request.method == kiwaii::http::Method::Get && is_media_path(copy.path)) {
     runtime_->submit([this, request = std::move(copy), respond = std::move(respond)]() mutable {
@@ -584,24 +584,24 @@ void App::seed_demo() {
     const std::int64_t taken = now - days_ago * 86'400'000 - static_cast<std::int64_t>(i) * 3'600'000;
     const std::uint32_t width = 1600;
     const std::uint32_t height = i % 3 == 0 ? 1600 : (i % 3 == 1 ? 1067 : 1200);
-    const std::string jpeg = render_demo_jpeg(width, height, i * 13 + 7);
-    if (jpeg.empty()) {
+    const std::string webp = render_demo_image(width, height, i * 13 + 7);
+    if (webp.empty()) {
       continue;
     }
     const std::string id = random_uuid();
-    const std::string original = fmt::format("{}/{}.jpg", media_dir, id);
-    if (!write_file(original, jpeg).has_value()) {
+    const std::string original = fmt::format("{}/{}.webp", media_dir, id);
+    if (!write_file(original, webp).has_value()) {
       continue;
     }
-    const DerivedImages derived = derive_images(jpeg, "image/jpeg");
+    const DerivedImages derived = derive_images(webp, "image/webp");
     Asset asset;
     asset.id = id;
     asset.owner_id = admin.id;
-    asset.original_name = fmt::format("IMG_{:04}.jpg", 1000 + i);
+    asset.original_name = fmt::format("IMG_{:04}.webp", 1000 + i);
     asset.original_path = original;
-    asset.mime_type = "image/jpeg";
-    asset.checksum = sha256_hex(jpeg);
-    asset.file_size = jpeg.size();
+    asset.mime_type = "image/webp";
+    asset.checksum = blake2s_hex(webp);
+    asset.file_size = webp.size();
     asset.width = derived.info.width;
     asset.height = derived.info.height;
     asset.kind = AssetKind::Image;
@@ -620,11 +620,11 @@ void App::seed_demo() {
     asset.exif.iso = 100 + static_cast<std::int32_t>(i % 6) * 100;
     asset.exif.focal_length = 24.0 + static_cast<double>(i % 4) * 12.0;
     asset.exif.exposure_time = i % 2 == 0 ? "1/500" : "1/125";
-    if (!derived.thumbnail_jpeg.empty()) {
-      asset.thumbnail_path = fmt::format("{}/{}_thumb.jpg", data_root, id);
-      asset.preview_path = fmt::format("{}/{}_preview.jpg", data_root, id);
-      (void)write_file(asset.thumbnail_path, derived.thumbnail_jpeg);
-      (void)write_file(asset.preview_path, derived.preview_jpeg);
+    if (derived.ok()) {
+      asset.thumbnail_path = fmt::format("{}/{}_thumb.webp", data_root, id);
+      asset.preview_path = fmt::format("{}/{}_preview.webp", data_root, id);
+      (void)write_file(asset.thumbnail_path, derived.thumbnail_webp);
+      (void)write_file(asset.preview_path, derived.preview_webp);
     }
     if (i < 4) {
       asset.set_flag(k_asset_favorite, true);
@@ -640,17 +640,19 @@ void App::seed_demo() {
   for (std::uint32_t i = 0; i < 6 && !created.empty(); i += 1) {
     Asset asset = created[i];
     asset.id = random_uuid();
-    asset.original_path = fmt::format("{}/{}.jpg", media_dir, asset.id);
-    (void)write_file(asset.original_path, render_demo_jpeg(1200, 800, 100 + i));
-    asset.thumbnail_path = fmt::format("{}/{}_thumb.jpg", data_root, asset.id);
-    asset.preview_path = fmt::format("{}/{}_preview.jpg", data_root, asset.id);
-    const std::string jpeg = render_demo_jpeg(1200, 800, 100 + i);
-    const DerivedImages derived = derive_images(jpeg, "image/jpeg");
-    (void)write_file(asset.thumbnail_path, derived.thumbnail_jpeg);
-    (void)write_file(asset.preview_path, derived.preview_jpeg);
-    asset.checksum = sha256_hex(jpeg);
+    asset.original_path = fmt::format("{}/{}.webp", media_dir, asset.id);
+    const std::string webp = render_demo_image(1200, 800, 100 + i);
+    (void)write_file(asset.original_path, webp);
+    asset.thumbnail_path = fmt::format("{}/{}_thumb.webp", data_root, asset.id);
+    asset.preview_path = fmt::format("{}/{}_preview.webp", data_root, asset.id);
+    const DerivedImages derived = derive_images(webp, "image/webp");
+    (void)write_file(asset.thumbnail_path, derived.thumbnail_webp);
+    (void)write_file(asset.preview_path, derived.preview_webp);
+    asset.checksum = blake2s_hex(webp);
+    asset.mime_type = "image/webp";
+    asset.file_size = webp.size();
     asset.taken_at = now - static_cast<std::int64_t>(1 + i % 2) * 365 * 86'400'000;
-    asset.original_name = fmt::format("MEMORY_{:02}.jpg", i);
+    asset.original_name = fmt::format("MEMORY_{:02}.webp", i);
     if (db_.put_asset(asset).has_value()) {
       created.push_back(asset);
     }
@@ -931,9 +933,9 @@ HttpResponse App::route(const HttpRequest& request) {
                                    html_escape(title), human_count(assets.size()));
     if (share->type == ShareType::Asset && !assets.empty()) {
       const auto& asset = assets.front();
-      // Browsers cannot render HEIC/HEIF/JXL/TIFF; serve the JPEG preview (which
-      // libvips generated at import) instead of the raw original. Videos keep
-      // the original stream.
+      // Browsers cannot render HEIC/HEIF; serve the WebP preview (generated at
+      // import by imagekit) instead of the raw original. Videos keep the
+      // original stream.
       const std::string variant = asset.kind == AssetKind::Video ? "original" : "preview";
       body += fmt::format(R"(<div class="viewer" style="position:relative;height:calc(100dvh - 150px);border-radius:16px;overflow:hidden"><div class="viewer-stage"><img class="viewer-media" src="/api/share/{}/{}/{}" alt=""></div></div>)", share->key, variant, asset.id);
     } else {
@@ -1540,8 +1542,8 @@ HttpResponse App::route(const HttpRequest& request) {
   }
   if (method == "GET" && path == "/settings") {
     std::string body = page_head("Settings", "Account and instance preferences");
-    body += fmt::format(R"(<div class="cards"><div class="card"><h3>Account</h3><p>{} · {}</p><form method="post" action="/settings" hx-post="/settings"><div class="field"><label>Display name</label><input name="name" value="{}"></div><div class="field"><label>New password</label><input type="password" name="password" placeholder="Leave empty to keep current"></div><button class="btn primary" type="submit">Save</button></form></div><div class="card"><h3>Appearance</h3><p>Theme is stored in your browser.</p><button class="btn" type="button" data-theme-toggle>Toggle theme</button></div><div class="card"><h3>Instance</h3><p>{} · {}</p><p>Workers: {}</p></div></div>)",
-                      html_escape(user.email), html_escape(user.name), html_escape(user.name), html_escape(config_.instance_name), config_.base_url, config_.worker_threads);
+    body += fmt::format(R"(<div class="cards"><div class="card"><h3>Account</h3><p>{} · {}</p><form method="post" action="/settings" hx-post="/settings"><div class="field"><label>Display name</label><input name="name" value="{}"></div><div class="field"><label>New password</label><input type="password" name="password" placeholder="Leave empty to keep current"></div><button class="btn primary" type="submit">Save</button></form></div><div class="card"><h3>Appearance</h3><p>Theme is stored in your browser.</p><button class="btn" type="button" data-theme-toggle>Toggle theme</button></div><div class="card"><h3>Instance</h3><p>{} · {}</p><p>Single-threaded</p></div></div>)",
+                      html_escape(user.email), html_escape(user.name), html_escape(user.name), html_escape(config_.instance_name), config_.base_url);
     return HttpResponse::html(200, shell_for(*this, db_, user, "", "Settings", body, request));
   }
   if (method == "POST" && path == "/settings") {

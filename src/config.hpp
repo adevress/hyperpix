@@ -27,12 +27,12 @@ struct Config {
   std::string db_path;
   std::string originals_dir;
   std::string thumbs_dir;
-  std::uint32_t worker_threads = 4;
   std::int64_t session_ttl_seconds = 30LL * 24 * 60 * 60;
   std::uint64_t max_upload_bytes = 512ULL * 1024 * 1024;
   std::int64_t trash_retention_days = 30;
   /// How often every account's media directory is re-scanned for new files, in
-  /// seconds (0 disables the periodic scan). The scan runs on the worker pool.
+  /// seconds (0 disables the periodic scan). The scan runs inline on the event
+  /// loop, like every other blocking task.
   std::int64_t rescan_interval_seconds = 10 * 60;
   /// Boolean options, indexed by the k_config_* bit positions.
   std::bitset<8> flags = default_config_flags();

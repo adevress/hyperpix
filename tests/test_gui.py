@@ -214,7 +214,7 @@ def main():
         status, _, body = public.request("GET", f"/share/{key}")
         check(status == 200 and b"shared" in body.lower(), "public share page is reachable without a session")
         status, headers, _ = public.request("GET", f"/api/share/{key}/thumbnail/{asset_id}")
-        check(status == 200 and headers.get("Content-Type") == "image/jpeg",
+        check(status == 200 and headers.get("Content-Type") == "image/webp",
               f"public shared thumbnail is served (key={key} asset={asset_id} status={status} ct={headers.get('Content-Type')})")
 
         # 9. non-shared media stays private

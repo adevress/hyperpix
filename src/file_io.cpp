@@ -19,14 +19,14 @@ namespace {
 // ---------------------------------------------------------------------------
 // dojio-backed whole-file I/O.
 //
-// Every load/save goes through io_uring (dojio). Worker threads use a private,
-// per-thread ring driven to completion with process(Batch); the event-loop
-// thread keeps its own engine for Runtime::read_file_async. Creating the ring
-// is dojio's concern, so there is no blocking std::filesystem or POSIX
+// Every load/save goes through io_uring (dojio). The synchronous helpers below
+// drive a private scratch ring to completion with process(Batch); the
+// event-loop thread keeps its own engine for Runtime::read_file_async. Creating
+// the ring is dojio's concern, so there is no blocking std::filesystem or POSIX
 // fallback here.
 // ---------------------------------------------------------------------------
 
-dojio::RingEngine* worker_engine() {
+dojio::RingEngine* scratch_engine() {
   thread_local std::unique_ptr<dojio::RingEngine> engine = [] {
     auto created = dojio::RingEngine::create(dojio::RingEngineOptions{.entries = 64});
     if (!created.has_value()) {
@@ -107,7 +107,7 @@ void write_chunks(dojio::RingEngine& engine, dojio::SharedValue<IoState> state, 
 }
 
 Result<std::string> read_file_dojio(const std::string& path) {
-  dojio::RingEngine* engine = worker_engine();
+  dojio::RingEngine* engine = scratch_engine();
   if (engine == nullptr) {
     return tl::unexpected(std::string{"io_uring unavailable"});
   }
@@ -142,7 +142,7 @@ Result<std::string> read_file_dojio(const std::string& path) {
 }
 
 VoidResult write_file_dojio(const std::string& path, std::string_view data) {
-  dojio::RingEngine* engine = worker_engine();
+  dojio::RingEngine* engine = scratch_engine();
   if (engine == nullptr) {
     return tl::unexpected(std::string{"io_uring unavailable"});
   }
@@ -182,7 +182,7 @@ struct MkdirState {
 };
 
 VoidResult create_directories_dojio(const std::string& path) {
-  dojio::RingEngine* engine = worker_engine();
+  dojio::RingEngine* engine = scratch_engine();
   if (engine == nullptr) {
     return tl::unexpected(std::string{"io_uring unavailable"});
   }
@@ -214,7 +214,7 @@ struct ScanState {
 };
 
 Result<std::vector<std::string>> list_directory_recursive_dojio(const std::string& root) {
-  dojio::RingEngine* engine = worker_engine();
+  dojio::RingEngine* engine = scratch_engine();
   if (engine == nullptr) {
     return tl::unexpected(std::string{"io_uring unavailable"});
   }
@@ -255,7 +255,7 @@ Result<std::vector<std::string>> list_directory_recursive_dojio(const std::strin
 } // namespace
 
 Result<FileStat> stat_file_dojio(const std::string& path) {
-  dojio::RingEngine* engine = worker_engine();
+  dojio::RingEngine* engine = scratch_engine();
   if (engine == nullptr) {
     return tl::unexpected(std::string{"io_uring unavailable"});
   }

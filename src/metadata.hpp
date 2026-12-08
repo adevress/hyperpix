@@ -123,8 +123,8 @@ struct PhotoMetadata {
 using MetadataCallback = UniqueFunction<void(Result<PhotoMetadata>)>;
 
 /// Reads the picture at `path` through dojio's asynchronous I/O and reports its
-/// metadata. The parsing itself runs on the worker pool. `runtime` must outlive
-/// the operation (same contract as `Runtime::read_file_async`).
+/// metadata. The parsing itself runs inline on the event loop. `runtime` must
+/// outlive the operation (same contract as `Runtime::read_file_async`).
 void read_metadata_async(Runtime& runtime, std::string path, MetadataCallback callback);
 template <typename Callback> void read_metadata_async(Runtime& runtime, std::string path, Callback&& callback) {
   read_metadata_async(runtime, std::move(path), MetadataCallback(std::forward<Callback>(callback)));

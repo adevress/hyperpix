@@ -113,11 +113,10 @@ environment: it is a mandatory command-line option.
 | `HYPERPIX_DATA_DIR` | path | `./data` | Base data directory; the defaults of the two paths below are derived from it. |
 | `HYPERPIX_ORIGINALS_DIR` | path | `<data>/originals` | Fallback storage for uploaded originals of legacy accounts without a `media_dir`. |
 | `HYPERPIX_THUMBS_DIR` | path | `<data>/thumbs` | Fallback thumbnail / preview cache for legacy accounts without a `data_dir`. |
-| `HYPERPIX_WORKER_THREADS` | integer | `4` | Worker-pool size for blocking work (RocksDB, disk, EXIF, thumbnails); clamped to ≥ 1. |
 | `HYPERPIX_SESSION_TTL` | integer (s) | `2592000` (30 days) | Session lifetime. |
 | `HYPERPIX_MAX_UPLOAD` | integer (bytes) | `536870912` (512 MiB) | Maximum accepted upload size. |
 | `HYPERPIX_TRASH_DAYS` | integer | `30` | Trash retention before permanent purge. |
-| `HYPERPIX_RESCAN_INTERVAL` | integer (s) | `600` (10 min) | How often every account's media directory is re-scanned for new files (on the worker pool; the timer re-arms after each scan). `0` disables it. |
+| `HYPERPIX_RESCAN_INTERVAL` | integer (s) | `600` (10 min) | How often every account's media directory is re-scanned for new files (inline, on the event loop; the timer re-arms after each scan). `0` disables it. |
 | `HYPERPIX_SEED_DEMO` | boolean | `true` | Seed a demo library on first boot; only seeds into an **existing** account (never creates one). |
 | `HYPERPIX_REGISTRATION` | boolean | `false` | Allow self-registration. |
 | `HYPERPIX_INSTANCE_NAME` | string | `Hyperpix` | Instance display name. |
@@ -135,7 +134,13 @@ anymore — pass `--db PATH` on the command line.
 This is an early, functional slice, expected bugs.
 machine learning (smart search, faces, duplicate detection heuristics),
 video transcoding/streaming, WebSockets, mobile apps, partners, folders, tags
-UI beyond a read-only list, and the full Immich REST API. Blocking work (RocksDB, disk, EXIF, thumbnails) runs on the worker pool,
-so the dojio event loop never blocks; a request is merely completed a few
-microseconds later through the wakeup pipe.
+UI beyond a read-only list, and the full Immich REST API.
+
+hyperpix is **single-threaded**: one dojio event loop owns the whole process and
+blocking work (RocksDB, disk, EXIF, image decoding) runs inline on it, so a long
+operation briefly stalls other requests. Thumbnails and previews are rendered as
+**lossy WebP** by the internal `imagekit` library (memory-safe Wuffs decoding for
+JPEG/PNG, libwebp for WebP, a hand-written ISO-BMFF parser plus libde265 for
+HEIC); the full-resolution decoded frame is staged in a `TMPDIR` scratch file
+instead of process memory, and file-integrity checksums use BLAKE2s.
 If you want a full mature implementation of a photo collection management, use [Immich](https://github.com/immich-app/immich)

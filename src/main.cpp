@@ -6,8 +6,8 @@
 #include <cstdlib>
 #include <filesystem>
 #include <optional>
+#include <memory>
 #include <sys/resource.h>
-#include <thread>
 #include <vector>
 
 #include <fmt/format.h>
@@ -58,21 +58,23 @@ hyperpix::Result<dojio::Ipv4Endpoint> parse_listen(std::string_view value) {
 /// Long-lived state shared by the watchdog timer and the periodic rescan. It is
 /// declared before the HttpServer so it outlives the server's shutdown drain:
 /// a cancelled rescan timer's callback still runs during that drain and writes
-/// rescan_timer. Runtime::disarm() joins the worker pool before this goes away.
+/// rescan_timer. Runtime::disarm() stops the wakeup read before this goes away.
 struct ServerContext {
   const hyperpix::Config& config;
   hyperpix::Database& db;
   hyperpix::Runtime& runtime;
   dojio::RingEngine& engine;
-  kiwaii::http::HttpServer* server = nullptr;
+  std::vector<kiwaii::http::HttpServer*> servers;
   dojio::OperationId rescan_timer{dojio::k_invalid_operation_id};
   bool stopping = false;
 
   /// Polls the stop flag every 200 ms and stops the server on a signal.
   void watch() {
     if (g_stop.load() || stopping) {
-      if (server != nullptr) {
-        server->stop();
+      for (kiwaii::http::HttpServer* server : servers) {
+        if (server != nullptr) {
+          server->stop();
+        }
       }
       return;
     }
@@ -96,8 +98,7 @@ struct ServerContext {
                                  });
   }
 
-  /// Re-scans every account's media directory on the worker pool (a large
-  /// collection must not block the event loop).
+  /// Re-scans every account's media directory inline on the event loop.
   void scan_accounts() {
     runtime.submit([this]() {
       hyperpix::ScanReport totals;
@@ -150,84 +151,72 @@ std::uint32_t effective_max_connections() {
   return std::min(k_default_max_connections, std::max<std::uint32_t>(fits, 1));
 }
 
-/// Runs one engine + server per listen endpoint (each engine has its own
-/// worker pool but shares the RocksDB store), until a signal stops them.
+/// Runs the single-threaded server: one dojio engine, one event loop, one
+/// `hyperpix::Runtime`, and one HTTP listener per `--listen` endpoint (all on
+/// the same engine), until a signal stops them.
 std::int32_t run_server(const hyperpix::Config& config, hyperpix::Database& db,
                         const std::vector<dojio::Ipv4Endpoint>& endpoints) {
-  std::atomic<bool> failed{false};
-  std::vector<std::thread> threads;
-  threads.reserve(endpoints.size());
-  for (std::uint64_t index = 0; index < endpoints.size(); index += 1) {
-    // The periodic rescan is armed by a single listener only, so several
-    // --listen addresses never run overlapping scans of the same collection.
-    const bool primary = index == 0;
-    const dojio::Ipv4Endpoint endpoint = endpoints[static_cast<std::size_t>(index)];
-    threads.emplace_back([&config, &db, &failed, endpoint, primary]() {
-      auto engine = dojio::RingEngine::create(dojio::RingEngineOptions{.entries = 4096});
-      if (!engine.has_value()) {
-        fmt::print(stderr, "hyperpix: io_uring unavailable: {}\n", engine.error().message);
-        failed.store(true);
-        return;
-      }
-      hyperpix::Runtime runtime{**engine, config.worker_threads};
-      if (!runtime.start()) {
-        failed.store(true);
-        return;
-      }
-      hyperpix::App app{config, db, runtime};
-      ServerContext context{config, db, runtime, **engine};
-
-      kiwaii::http::ServerOptions options;
-      options.server_name = "hyperpix/0.1";
-      options.max_body_size = config.max_upload_bytes + 1024 * 1024;
-      options.max_header_size = 64 * 1024;
-      options.read_buffer_size = k_read_buffer_size;
-      options.max_connections = effective_max_connections();
-      options.compression = true;
-      options.compression_min_size = 2048;
-      options.keep_alive_timeout = std::chrono::milliseconds{75000};
-
-      kiwaii::http::HttpServer server{
-          **engine, endpoint,
-          [&app](const kiwaii::http::Request& request, kiwaii::http::RequestResponder respond) {
-            app.handle(request, std::move(respond));
-          },
-          options};
-      if (!server.start()) {
-        fmt::print(stderr, "hyperpix: failed to listen on {}:{}\n", kiwaii::http::ipv4_to_string(endpoint.address),
-                   endpoint.port);
-        failed.store(true);
-        return;
-      }
-      context.server = &server;
-      runtime.arm();
-      context.watch();
-      if (primary) {
-        context.scan_accounts();
-      }
-
-      fmt::print(stderr, "hyperpix listening on http://{}:{}\n", kiwaii::http::ipv4_to_string(endpoint.address),
-                 server.port());
-      (**engine).process(dojio::RingEngine::ProcessMode::Forever);
-      // Cancel hyperpix's own long-lived operations before the HttpServer
-      // destructor runs: kiwaii's shutdown drains every pending operation
-      // (`process(Batch)`), so the wakeup read (which never completes on its
-      // own) and a pending rescan timer (up to the full interval) would
-      // otherwise make shutdown block. disarm() also joins the worker pool.
-      context.stopping = true;
-      runtime.disarm();
-      if (context.rescan_timer.value != 0) {
-        (**engine).cancel(context.rescan_timer);
-        context.rescan_timer = dojio::k_invalid_operation_id;
-      }
-    });
+  auto engine = dojio::RingEngine::create(dojio::RingEngineOptions{.entries = 4096});
+  if (!engine.has_value()) {
+    fmt::print(stderr, "hyperpix: io_uring unavailable: {}\n", engine.error().message);
+    return 1;
   }
-  for (auto& thread : threads) {
-    if (thread.joinable()) {
-      thread.join();
+  hyperpix::Runtime runtime{**engine};
+  if (!runtime.start()) {
+    return 1;
+  }
+  hyperpix::App app{config, db, runtime};
+  ServerContext context{config, db, runtime, **engine};
+
+  kiwaii::http::ServerOptions options;
+  options.server_name = "hyperpix/0.1";
+  options.max_body_size = config.max_upload_bytes + 1024 * 1024;
+  options.max_header_size = 64 * 1024;
+  options.read_buffer_size = k_read_buffer_size;
+  options.max_connections = effective_max_connections();
+  options.compression = true;
+  options.compression_min_size = 2048;
+  options.keep_alive_timeout = std::chrono::milliseconds{75000};
+
+  std::vector<std::unique_ptr<kiwaii::http::HttpServer>> servers;
+  servers.reserve(endpoints.size());
+  for (const dojio::Ipv4Endpoint& endpoint : endpoints) {
+    auto server = std::make_unique<kiwaii::http::HttpServer>(
+        **engine, endpoint,
+        [&app](const kiwaii::http::Request& request, kiwaii::http::RequestResponder respond) {
+          app.handle(request, std::move(respond));
+        },
+        options);
+    if (!server->start()) {
+      fmt::print(stderr, "hyperpix: failed to listen on {}:{}\n", kiwaii::http::ipv4_to_string(endpoint.address),
+                 endpoint.port);
+      return 1;
     }
+    fmt::print(stderr, "hyperpix listening on http://{}:{}\n", kiwaii::http::ipv4_to_string(endpoint.address),
+               server->port());
+    context.servers.push_back(server.get());
+    servers.push_back(std::move(server));
   }
-  return failed.load() ? 1 : 0;
+
+  runtime.arm();
+  context.watch();
+  // Queue the first rescan instead of running it inline: the loop starts
+  // serving before the (potentially long) directory walk.
+  runtime.post([&context]() { context.scan_accounts(); });
+
+  (**engine).process(dojio::RingEngine::ProcessMode::Forever);
+  // Cancel hyperpix's own long-lived operations before the HttpServer
+  // destructor runs: kiwaii's shutdown drains every pending operation
+  // (`process(Batch)`), so the wakeup read (which never completes on its own)
+  // and a pending rescan timer (up to the full interval) would otherwise make
+  // shutdown block.
+  context.stopping = true;
+  runtime.disarm();
+  if (context.rescan_timer.value != 0) {
+    (**engine).cancel(context.rescan_timer);
+    context.rescan_timer = dojio::k_invalid_operation_id;
+  }
+  return 0;
 }
 
 std::int32_t run_user_command(const hyperpix::Config& config, hyperpix::Database& db,
@@ -381,9 +370,9 @@ int main(int argc, char** argv) { // main() signature is the C runtime ABI
   hyperpix::App seed_app{config, db};
   seed_app.seed_demo();
 
-  // Media directories are not scanned here: the server triggers an immediate
-  // rescan on its worker pool once it is listening (see run_server), so a large
-  // collection never delays startup.
+  // Media directories are not scanned here: the server queues an immediate
+  // rescan once it is listening (see run_server), so a large collection never
+  // delays startup.
 
   std::vector<dojio::Ipv4Endpoint> endpoints;
   if (cli.listens.empty()) {

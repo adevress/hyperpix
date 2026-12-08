@@ -10,13 +10,15 @@
 #include <vector>
 
 #include <webp/encode.h>
-#include <vips/vips.h>
 
 #include "file_io.hpp"
 #include "imaging.hpp"
 #include "render.hpp"
 #include "test_fixtures.hpp"
-#include "vips_runtime.hpp"
+
+#ifndef HYPERPIX_TEST_DATA_DIR
+#define HYPERPIX_TEST_DATA_DIR "test_data"
+#endif
 
 using hyperpix::Asset;
 using hyperpix::AssetKind;
@@ -201,7 +203,19 @@ TEST_CASE("ui: image tiles fall back to the original when no thumbnail exists") 
   CHECK(tile.find("tile-placeholder") == std::string::npos);
 }
 
-TEST_CASE("imaging: WebP images produce a JPEG thumbnail") {
+namespace {
+
+bool is_webp(const std::string& payload) {
+  return payload.size() > 12 && payload.compare(0, 4, "RIFF") == 0 && payload.compare(8, 4, "WEBP") == 0;
+}
+
+std::string reference_picture(const std::string& name) {
+  return std::string{HYPERPIX_TEST_DATA_DIR} + "/" + name;
+}
+
+} // namespace
+
+TEST_CASE("imaging: WebP images produce a WebP thumbnail and preview") {
   std::vector<std::uint8_t> rgb(16 * 16 * 3);
   for (std::uint64_t i = 0; i < rgb.size(); i += 1) {
     rgb[i] = static_cast<std::uint8_t>((i * 7) % 256);
@@ -216,82 +230,43 @@ TEST_CASE("imaging: WebP images produce a JPEG thumbnail") {
   CHECK(derived.info.kind == AssetKind::Image);
   CHECK(derived.info.width == 16);
   CHECK(derived.info.height == 16);
-  REQUIRE(derived.thumbnail_jpeg.size() > 2);
-  CHECK(static_cast<std::uint8_t>(derived.thumbnail_jpeg[0]) == 0xFF);
-  CHECK(static_cast<std::uint8_t>(derived.thumbnail_jpeg[1]) == 0xD8);
+  CHECK(is_webp(derived.thumbnail_webp));
+  CHECK(is_webp(derived.preview_webp));
 }
 
-namespace {
-/// Encodes a small RGB buffer with libvips into HEIC or JXL, so the loader path
-/// can be exercised without shipping binary fixtures.
-std::string encode_fixture(const std::vector<std::uint8_t>& rgb, int width, int height, bool heif) {
-  hyperpix::vips_ensure();
-  VipsImage* image = vips_image_new_from_memory_copy(rgb.data(), rgb.size(), width, height, 3, VIPS_FORMAT_UCHAR);
-  if (image == nullptr) {
-    return {};
-  }
-  void* buffer = nullptr;
-  size_t length = 0;
-  const int status = heif ? vips_heifsave_buffer(image, &buffer, &length, "Q", 80, nullptr)
-                          : vips_jxlsave_buffer(image, &buffer, &length, "Q", 80, nullptr);
-  g_object_unref(image);
-  if (status != 0) {
-    vips_error_clear();
-    return {};
-  }
-  std::string output(static_cast<const char*>(buffer), length);
-  g_free(buffer);
-  return output;
-}
-} // namespace
-
-TEST_CASE("imaging: HEIC/HEIF images produce a JPEG thumbnail") {
-  std::vector<std::uint8_t> rgb(32 * 24 * 3);
-  for (std::uint64_t i = 0; i < rgb.size(); i += 1) {
-    rgb[i] = static_cast<std::uint8_t>((i * 11) % 256);
-  }
-  const std::string heic = encode_fixture(rgb, 32, 24, true);
-  if (heic.empty()) {
-    return; // libheif encoder unavailable in this build
-  }
-  for (const std::string_view mime : {"image/heic", "image/heif"}) {
-    const hyperpix::DerivedImages derived = hyperpix::derive_images(heic, mime);
-    CHECK(derived.info.kind == AssetKind::Image);
-    CHECK(derived.info.width == 32);
-    CHECK(derived.info.height == 24);
-    REQUIRE(derived.thumbnail_jpeg.size() > 2);
-    CHECK(static_cast<std::uint8_t>(derived.thumbnail_jpeg[0]) == 0xFF);
-    CHECK(static_cast<std::uint8_t>(derived.thumbnail_jpeg[1]) == 0xD8);
-  }
-}
-
-TEST_CASE("imaging: JXL images produce a JPEG thumbnail") {
-  std::vector<std::uint8_t> rgb(32 * 24 * 3);
-  for (std::uint64_t i = 0; i < rgb.size(); i += 1) {
-    rgb[i] = static_cast<std::uint8_t>((i * 13) % 256);
-  }
-  const std::string jxl = encode_fixture(rgb, 32, 24, false);
-  if (jxl.empty()) {
-    return; // libjxl encoder unavailable in this build
-  }
-  const hyperpix::DerivedImages derived = hyperpix::derive_images(jxl, "image/jxl");
+TEST_CASE("imaging: PNG images produce a WebP thumbnail") {
+  const auto bytes = hyperpix::read_file(reference_picture("fixtures/tiny.png"));
+  REQUIRE(bytes.has_value());
+  const hyperpix::DerivedImages derived = hyperpix::derive_images(*bytes, "image/png");
   CHECK(derived.info.kind == AssetKind::Image);
-  CHECK(derived.info.width == 32);
-  CHECK(derived.info.height == 24);
-  REQUIRE(derived.thumbnail_jpeg.size() > 2);
-  CHECK(static_cast<std::uint8_t>(derived.thumbnail_jpeg[0]) == 0xFF);
-  CHECK(static_cast<std::uint8_t>(derived.thumbnail_jpeg[1]) == 0xD8);
+  CHECK(derived.info.width == 20);
+  CHECK(derived.info.height == 10);
+  CHECK(is_webp(derived.thumbnail_webp));
+  CHECK(is_webp(derived.preview_webp));
+}
+
+TEST_CASE("imaging: HEIC images produce a WebP thumbnail") {
+  // A real iPhone capture (grid-coded HEVC tiles): the container parser, the
+  // libde265 tile decode and the WebP encode all have to agree on dimensions.
+  const auto bytes = hyperpix::read_file(reference_picture("test_iphone.heic"));
+  REQUIRE(bytes.has_value());
+  const hyperpix::DerivedImages derived = hyperpix::derive_images(*bytes, "image/heic");
+  CHECK(derived.info.kind == AssetKind::Image);
+  CHECK(derived.info.width == 4032);
+  CHECK(derived.info.height == 3024);
+  CHECK(is_webp(derived.thumbnail_webp));
+  CHECK(is_webp(derived.preview_webp));
 }
 
 TEST_CASE("imaging: unsupported image formats are ignored") {
-  // TIFF/GIF/SVG are intentionally out of scope: the asset is still stored, but
-  // no derivatives are generated (kind stays Other).
-  for (const std::string_view mime : {"image/tiff", "image/gif", "image/svg+xml", "image/bmp"}) {
+  // TIFF/GIF/SVG/JXL are intentionally out of scope: the asset is still stored,
+  // but no derivatives are generated (kind stays Other).
+  for (const std::string_view mime : {"image/tiff", "image/gif", "image/svg+xml", "image/bmp", "image/jxl"}) {
     const hyperpix::DerivedImages derived = hyperpix::derive_images("not a real image", mime);
     CHECK(derived.info.kind == AssetKind::Other);
     CHECK(derived.info.width == 0);
     CHECK(derived.info.height == 0);
-    CHECK(derived.thumbnail_jpeg.empty());
+    CHECK(derived.thumbnail_webp.empty());
   }
 }
 
