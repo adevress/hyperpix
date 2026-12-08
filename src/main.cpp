@@ -98,30 +98,49 @@ struct ServerContext {
                                  });
   }
 
-  /// Re-scans every account's media directory inline on the event loop.
-  void scan_accounts() {
-    runtime.submit([this]() {
-      hyperpix::ScanReport totals;
-      std::uint64_t accounts = 0;
-      for (const auto& user : db.users()) {
-        if (user.media_dir.empty()) {
-          continue;
-        }
-        accounts += 1;
-        if (const auto report = hyperpix::sync_library(config, db, user); report.has_value()) {
-          totals.added += report->added;
-          totals.updated += report->updated;
-        } else {
-          fmt::print(stderr, "hyperpix: rescan of {} failed: {}\n", user.media_dir, report.error());
-        }
-      }
-      if (totals.added + totals.updated > 0) {
-        fmt::print(stderr, "hyperpix: rescan indexed {} new and {} changed file(s) across {} account(s)\n",
-                   totals.added, totals.updated, accounts);
-      }
-      // Re-arm the timer on the event-loop thread, now that the scan is over.
-      runtime.post([this, interval = config.rescan_interval_seconds]() { arm_rescan(interval); });
-    });
+  /// Re-scans every account's media directory asynchronously on the event
+  /// loop: one account at a time, the next one started when the previous scan
+  /// completes, then the periodic timer is re-armed. No scan ever blocks the
+  /// loop, so requests keep being served while a collection is indexed.
+  void scan_accounts() { scan_accounts_from(db.users(), 0, hyperpix::ScanReport{}, 0); }
+
+  void scan_accounts_from(std::vector<hyperpix::User> users, std::size_t index, hyperpix::ScanReport totals,
+                          std::uint64_t accounts) {
+    if (g_stop.load() || stopping) {
+      finish_rescan(totals, accounts);
+      return;
+    }
+    while (index < users.size() && users[index].media_dir.empty()) {
+      index += 1;
+    }
+    if (index >= users.size()) {
+      finish_rescan(totals, accounts);
+      return;
+    }
+    const hyperpix::User user = users[index];
+    const std::string media_dir = user.media_dir;
+    hyperpix::ScanDoneFn on_done{
+        [this, users = std::move(users), index, totals, accounts,
+         media_dir](hyperpix::Result<hyperpix::ScanReport> report) mutable {
+          hyperpix::ScanReport next = totals;
+          if (report.has_value()) {
+            next.added += report->added;
+            next.updated += report->updated;
+          } else {
+            fmt::print(stderr, "hyperpix: rescan of {} failed: {}\n", media_dir, report.error());
+          }
+          scan_accounts_from(std::move(users), index + 1, next, accounts + 1);
+        }};
+    hyperpix::scan_library(engine, config, db, user, nullptr, std::move(on_done));
+  }
+
+  void finish_rescan(const hyperpix::ScanReport& totals, std::uint64_t accounts) {
+    if (totals.added + totals.updated > 0) {
+      fmt::print(stderr, "hyperpix: rescan indexed {} new and {} changed file(s) across {} account(s)\n",
+                 totals.added, totals.updated, accounts);
+    }
+    // Re-arm the timer on the event-loop thread, now that the scan is over.
+    runtime.post([this, interval = config.rescan_interval_seconds]() { arm_rescan(interval); });
   }
 };
 
@@ -285,7 +304,7 @@ std::int32_t run_user_command(const hyperpix::Config& config, hyperpix::Database
       }
     }};
     const auto report =
-        hyperpix::sync_library(config, db, *user, progress.active() ? &on_progress : nullptr);
+        hyperpix::scan_library_wait(config, db, *user, progress.active() ? &on_progress : nullptr);
     progress.finish();
     if (!report.has_value()) {
       fmt::print(stderr, "hyperpix: {}\n", report.error());

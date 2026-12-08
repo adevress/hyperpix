@@ -74,7 +74,7 @@ TEST_CASE("user: the media directory is indexed in place; deletion keeps every f
   REQUIRE(managed.has_value());
   CHECK(managed->asset.original_path.rfind(config.originals_dir, 0) == 0);
 
-  const auto again = hyperpix::import_directory(config, *db, *created, dirs.media);
+  const auto again = hyperpix::scan_directory_wait(config, *db, *created, dirs.media);
   REQUIRE(again.has_value());
   CHECK(again->added == 0); // already indexed
   CHECK(again->updated == 0);
@@ -121,7 +121,7 @@ TEST_CASE("user: creating an account reports scan progress") {
       hyperpix::create_user(config, *db, "scan@test.local", dirs.media, dirs.data, false, &progress);
   REQUIRE(created.has_value());
   CHECK(saw_listing);
-  CHECK(total == 3); // both pictures and the text file are inspected
+  CHECK(total == 2); // only the media files are counted; the text file is ignored
   CHECK(indexed == 2);
   CHECK(last_scanned == total);
 }
@@ -139,7 +139,7 @@ TEST_CASE("user: scan re-indexes changed pictures and skips unchanged ones") {
   CHECK(db->stats(created->id).assets == 2);
 
   // Every already-indexed picture keeps its tuple: nothing is read again.
-  const auto unchanged = hyperpix::sync_library(config, *db, *created);
+  const auto unchanged = hyperpix::scan_library_wait(config, *db, *created);
   REQUIRE(unchanged.has_value());
   CHECK(unchanged->added == 0);
   CHECK(unchanged->updated == 0);
@@ -157,24 +157,23 @@ TEST_CASE("user: scan re-indexes changed pictures and skips unchanged ones") {
   REQUIRE_FALSE(before.id.empty());
 
   // Rewrite a.jpg with different bytes and a pushed-forward mtime: the tuple
-  // changed, so the record is re-indexed in place (same id, new checksum).
+  // changed, so the record is re-indexed in place (same id, new mtime).
   write_demo_jpeg(dirs.media + "/a.jpg", 33);
   std::filesystem::last_write_time(dirs.media + "/a.jpg",
                                    std::filesystem::file_time_type::clock::now() + std::chrono::seconds{5});
-  const auto changed = hyperpix::sync_library(config, *db, *created);
+  const auto changed = hyperpix::scan_library_wait(config, *db, *created);
   REQUIRE(changed.has_value());
   CHECK(changed->added == 0);
   CHECK(changed->updated == 1);
   CHECK(changed->skipped == 1);
   const hyperpix::Asset after = asset_for("a.jpg");
   CHECK(after.id == before.id); // updated in place, not re-created
-  CHECK(after.checksum != before.checksum);
   CHECK(after.source_mtime_ns != before.source_mtime_ns);
   CHECK(after.updated_at >= before.updated_at);
 
   // A picture dropped into the folder outside Hyperpix is picked up as new.
   write_demo_jpeg(dirs.media + "/c.jpg", 34);
-  const auto extended = hyperpix::sync_library(config, *db, *created);
+  const auto extended = hyperpix::scan_library_wait(config, *db, *created);
   REQUIRE(extended.has_value());
   CHECK(extended->added == 1);
   CHECK(extended->updated == 0);
@@ -203,7 +202,7 @@ TEST_CASE("user: the media and data directories can be changed with modify") {
   CHECK(moved->data_dir == first.data);
   CHECK(moved->name == "dave@test.local");
   CHECK(db->stats(created->id).assets == 3); // the second folder is indexed on top of the first
-  CHECK(hyperpix::sync_library(config, *db, *moved)->added == 0);
+  CHECK(hyperpix::scan_library_wait(config, *db, *moved)->added == 0);
 
   // Moving the data directory is persisted without re-indexing.
   const auto relocated = hyperpix::modify_user(config, *db, "dave@test.local", second.media, second.data);

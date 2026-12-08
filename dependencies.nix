@@ -33,10 +33,10 @@
 let
   inherit (pkgs) lib;
 
-  # Upstream dojio 0.5.0 release commit (same revision pinned by kiwaii).
+  # Upstream dojio master: limiter + interruptible recursive listing.
   dojio_src = builtins.fetchTarball {
-    url = "https://github.com/radiostreams/dojio/archive/c8e001377dca83b2cd88a8bb42709b5e334f1bae.tar.gz";
-    sha256 = "sha256-WUnp+9T3v/7xq9k3sQbkFIS4hqaOojzCR3HRBbktksc=";
+    url = "https://github.com/radiostreams/dojio/archive/2a5591c432a4bdaf6b628229e38747c0f62f0ff8.tar.gz";
+    sha256 = "sha256-iAgx2wq9fGkeTDj3ftXvugHK/PEH6kDTRl77zakXBvE=";
   };
 
   # Upstream kiwaii "packaging" branch commit (same revision locked in flake.lock).

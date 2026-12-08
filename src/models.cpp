@@ -8,7 +8,7 @@ namespace hyperpix {
 
 namespace {
 
-constexpr std::uint8_t k_schema_version = 5;
+constexpr std::uint8_t k_schema_version = 6;
 
 class Encoder {
 public:
@@ -248,7 +248,6 @@ std::string encode_asset(const Asset& value) {
   out.str(value.original_name);
   out.str(value.original_path);
   out.str(value.mime_type);
-  out.str(value.checksum);
   out.str(value.thumbnail_path);
   out.str(value.preview_path);
   out.u64(value.file_size);
@@ -265,6 +264,7 @@ std::string encode_asset(const Asset& value) {
   out.strings(value.tags);
   out.i64(value.source_mtime_ns);
   out.i64(value.source_created_ms);
+  out.str(value.source_metadata_id);
   return out.take();
 }
 
@@ -280,7 +280,10 @@ tl::expected<Asset, DecodeError> decode_asset(std::string_view data) {
   in.str(value.original_name);
   in.str(value.original_path);
   in.str(value.mime_type);
-  in.str(value.checksum);
+  if (version < 6) {
+    std::string legacy_checksum; // pre-v6 records carried a BLAKE2s checksum here
+    in.str(legacy_checksum);
+  }
   in.str(value.thumbnail_path);
   in.str(value.preview_path);
   in.u64(value.file_size);
@@ -300,6 +303,9 @@ tl::expected<Asset, DecodeError> decode_asset(std::string_view data) {
   if (version >= 5) {
     in.i64(value.source_mtime_ns);
     in.i64(value.source_created_ms);
+  }
+  if (version >= 6) {
+    in.str(value.source_metadata_id);
   }
   if (in.failed() || !in.at_end()) {
     return tl::unexpected("corrupt asset record");

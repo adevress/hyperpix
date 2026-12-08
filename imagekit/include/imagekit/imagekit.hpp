@@ -7,7 +7,9 @@
 ///
 /// The toolkit is single-threaded and does no application I/O: the caller hands
 /// it the encoded bytes (already resident, e.g. an upload) and receives two
-/// lossy-WebP payloads. The full decoded frame is staged in a TMPDIR-backed
+/// lossy-WebP payloads. For large files the caller instead feeds a DecodeSession
+/// in bounded chunks (the scan uses 256 KiB), so the encoded picture is never
+/// held on the process heap. The full decoded frame is staged in a TMPDIR-backed
 /// scratch file instead of the process heap, so a 12 MP picture does not cost
 /// 48 MiB of RAM.
 ///
@@ -15,6 +17,7 @@
 /// contract (the library is a private build product).
 
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -82,6 +85,47 @@ struct RenderOptions {
 /// set). Never loads the full decoded frame into process memory.
 [[nodiscard]] DerivedImages derive_images(std::span<const std::uint8_t> bytes, std::string_view mime = {},
                                           RenderOptions options = {});
+
+/// Pull-based, single-threaded decode session: the caller feeds the encoded
+/// picture in bounded chunks (the scan reads 256 KiB at a time) and imagekit
+/// never holds the whole encoded image on the process heap. The bytes are staged
+/// in a TMPDIR-backed, immediately-unlinked scratch file that the decoders read
+/// through mmap, so the resident cost stays bounded by the chunk and the
+/// requested output regardless of the input size.
+///
+/// Usage: construct with the on-disk size, call feed() for every chunk (in
+/// order), then finish() once at end of input. finish() returns the derived
+/// images; bytes() exposes the staged input for metadata extraction. The
+/// session is move-only and performs no I/O of its own.
+class DecodeSession {
+public:
+  /// `expected_size` is the encoded size reported by the filesystem (0 disables
+  /// the session). `mime` is only a hint; the container is detected from the
+  /// payload.
+  explicit DecodeSession(std::uint64_t expected_size, std::string mime = {}, RenderOptions options = {});
+  ~DecodeSession();
+  DecodeSession(DecodeSession&&) noexcept;
+  DecodeSession& operator=(DecodeSession&&) noexcept;
+  DecodeSession(const DecodeSession&) = delete;
+  DecodeSession& operator=(const DecodeSession&) = delete;
+
+  /// True when the scratch staging area could be created.
+  [[nodiscard]] bool valid() const noexcept;
+
+  /// Appends one chunk. Returns false when the chunk did not fit entirely (the
+  /// staged prefix is still usable); feeding after finish() is a no-op.
+  bool feed(std::span<const std::uint8_t> chunk);
+
+  /// Ends the input and renders the derivatives. Idempotent.
+  [[nodiscard]] DerivedImages finish();
+
+  /// The staged encoded bytes (the prefix actually fed so far).
+  [[nodiscard]] std::span<const std::uint8_t> bytes() const noexcept;
+
+private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
 
 /// Renders a deterministic synthetic picture encoded as WebP, used to seed the
 /// demo library and to build test fixtures without an external encoder.

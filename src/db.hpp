@@ -63,7 +63,6 @@ public:
                                           std::uint64_t limit);
   [[nodiscard]] std::vector<Asset> all_assets(std::string_view owner_id);
   [[nodiscard]] std::vector<Asset> album_assets(std::string_view album_id);
-  [[nodiscard]] std::optional<Asset> asset_by_checksum(std::string_view owner_id, std::string_view checksum);
   VoidResult update_asset(const Asset& asset);
   VoidResult remove_asset(const Asset& asset);
   [[nodiscard]] std::vector<Asset> duplicate_assets(std::string_view owner_id);

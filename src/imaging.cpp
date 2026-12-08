@@ -13,6 +13,10 @@ namespace hyperpix {
 DerivedImages derive_images(std::string_view bytes, std::string_view mime_type) {
   const imagekit::DerivedImages derived = imagekit::derive_images(
       std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()), mime_type);
+  return to_derived_images(derived);
+}
+
+DerivedImages to_derived_images(const imagekit::DerivedImages& derived) {
   DerivedImages result;
   result.info.width = derived.info.width;
   result.info.height = derived.info.height;
@@ -36,7 +40,10 @@ Exif read_exif(std::string_view bytes, std::string_view mime_type) {
   // The metadata extractor is the single source of truth for EXIF: it handles
   // JPEG APP1 and HEIC/HEIF Exif items, the capture time zone and GPS. Map its
   // value-oriented result onto the persisted asset fields.
-  const PhotoMetadata metadata = extract_metadata(bytes, mime_type);
+  return to_exif(extract_metadata(bytes, mime_type));
+}
+
+Exif to_exif(const PhotoMetadata& metadata) {
   Exif result;
   result.make = metadata.make;
   result.model = metadata.model;

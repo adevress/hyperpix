@@ -104,29 +104,35 @@ while **key ranks** (`inv`) use big-endian. Counter values (see
 
 | # | Field | Encoding | Notes |
 | --- | --- | --- | --- |
-| 0 | version | `u8` | `4` |
+| 0 | version | `u8` | `6` |
 | 1 | `id` | `str` | |
 | 2 | `owner_id` | `str` | User id. |
 | 3 | `original_name` | `str` | |
 | 4 | `original_path` | `str` | Absolute path on disk. |
 | 5 | `mime_type` | `str` | |
-| 6 | `checksum` | `str` | SHA-256 hex; may be empty. |
-| 7 | `thumbnail_path` | `str` | May be empty. |
-| 8 | `preview_path` | `str` | May be empty. |
-| 9 | `file_size` | `u64` | bytes |
-| 10 | `width` | `i32` | |
-| 11 | `height` | `i32` | |
-| 12 | `taken_at` | `i64` | ms; **timeline sort key**, `0` = capture time unknown (the “Time unknown” bucket). |
-| 13 | `uploaded_at` | `i64` | ms |
-| 14 | `updated_at` | `i64` | ms; used by trash expiry. |
-| 15 | `flags` | `u8` | See [flag bits](#flag-bits). |
-| 16 | `kind` | `u8` | `AssetKind` |
-| 17 | `exif` | see below | |
-| 18 | `description` | `str` | |
-| 19 | `rating` | `i32` | |
-| 20 | `tags` | `strings` | |
-| 21 | `source_mtime_ns` | `i64` | Present for **version ≥ 5**. Source-file modification time (`st_mtim`) at index time, ns since the epoch. |
-| 22 | `source_created_ms` | `i64` | Present for **version ≥ 5**. EXIF/metadata capture time at index time, ms since the epoch (`0` = none). |
+| 6 | `thumbnail_path` | `str` | May be empty. |
+| 7 | `preview_path` | `str` | May be empty. |
+| 8 | `file_size` | `u64` | bytes |
+| 9 | `width` | `i32` | |
+| 10 | `height` | `i32` | |
+| 11 | `taken_at` | `i64` | ms; **timeline sort key**, `0` = capture time unknown (the “Time unknown” bucket). |
+| 12 | `uploaded_at` | `i64` | ms |
+| 13 | `updated_at` | `i64` | ms; used by trash expiry. |
+| 14 | `flags` | `u8` | See [flag bits](#flag-bits). |
+| 15 | `kind` | `u8` | `AssetKind` |
+| 16 | `exif` | see below | |
+| 17 | `description` | `str` | |
+| 18 | `rating` | `i32` | |
+| 19 | `tags` | `strings` | |
+| 20 | `source_mtime_ns` | `i64` | Present for **version ≥ 5**. Source-file modification time (`st_mtim`) at index time, ns since the epoch. |
+| 21 | `source_created_ms` | `i64` | Present for **version ≥ 5**. EXIF/metadata capture time at index time, ms since the epoch (`0` = none). |
+| 22 | `source_metadata_id` | `str` | Present for **version ≥ 6**. Optional camera-assigned unique id (EXIF ImageUniqueID); may be empty. |
+
+Identities are hash-free: an asset is recognized by the tuple
+`(original_name, source_mtime_ns, file_size, width, height, source_created_ms,
+source_metadata_id)`, so a scan never re-hashes a payload. Records from before
+version 6 carried a BLAKE2s `checksum` field at position 6; it is read and
+discarded when decoding an older record.
 
 Embedded `exif` (field 17), in order:
 
@@ -242,7 +248,6 @@ Embedded `exif` (field 17), in order:
 | `af:<owner>:<inv(taken_at)>:<id>` | `<empty>` | Favorites timeline. |
 | `ag:<owner>:<inv(taken_at)>:<id>` | `<empty>` | Archived timeline. |
 | `at:<owner>:<inv(taken_at)>:<id>` | `<empty>` | Trash timeline. |
-| `ac:<owner>:<checksum>` | `<id>` | Owner-scoped checksum → asset id (duplicate detection). |
 | `al:<id>` | Album record | Primary album record. |
 | `alo:<owner>:<inv(created_at)>:<id>` | `<empty>` | Albums of an owner, newest first. |
 | `aa:<album>:<inv(taken_at)>:<id>` | `<empty>` | Album membership, ordered by asset `taken_at`. |
@@ -259,9 +264,9 @@ Notes:
   additionally written to `af` when it is an active (non-trashed, non-archived)
   favorite. `remove_index()` deletes all four ranks before re-adding the new one,
   so moving an asset between views is atomic within a write batch.
-- **Checksum index** (`ac`) is written only for non-trashed assets with a
-  non-empty checksum, and is scoped by `owner_id` (two users may hold the same
-  bytes).
+- **Duplicate detection** is hash-free: `duplicate_assets(owner)` keeps the
+  first asset per `(file_size, width, height, source_created_ms,
+  source_metadata_id, kind)` key and reports the rest. No index is maintained.
 - **Album membership** is stored twice (`aa` and `ax`) so that both "assets of an
   album, in order" and "is this asset in this album" are O(1)/range scans.
 - **`all_assets(owner)`** is a full scan of the `a:` prefix filtered by
@@ -323,16 +328,14 @@ Invariants the code relies on:
 - `ue:` is unique per lower-cased email; user creation rejects duplicates.
 - Every asset has exactly one `a:` record and exactly one of the `ao/ag/at`
   ranks (plus an `af` rank iff active favorite).
-- `ac:<owner>:<checksum>` points to a live (non-trashed) asset.
 - `aa` and `ax` membership entries are created and removed together.
 - `inv()` key ranks and the record's own timestamp are kept in sync on update
   (the previous rank is deleted using the previously stored value).
 
 ## Deletion cascades
 
-- **`remove_asset`** removes the asset record, its timeline ranks, checksum
-  index, and every album membership (`aa`/`ax`) referencing it. It does **not**
-  unlink files.
+- **`remove_asset`** removes the asset record, its timeline ranks, and every
+  album membership (`aa`/`ax`) referencing it. It does **not** unlink files.
 - **`delete_album`** removes the album, its owner rank, and every membership
   entry.
 - **`erase_user`** removes the user record, email index and that user's

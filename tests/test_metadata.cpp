@@ -186,7 +186,7 @@ TEST_CASE("metadata: the dojio async reader returns the same metadata") {
   REQUIRE(runtime.start());
   runtime.arm();
 
-  auto outcome = dojio::SharedValue<MetadataOutcome>::make(std::pmr::new_delete_resource());
+  auto outcome = dojio::SharedValue<MetadataOutcome>::make();
   hyperpix::read_metadata_async(runtime, path, [outcome](hyperpix::Result<hyperpix::PhotoMetadata> metadata) {
     if (metadata.has_value()) {
       outcome->result = std::move(*metadata);
@@ -216,7 +216,7 @@ TEST_CASE("metadata: the dojio async reader reports a missing file") {
   REQUIRE(runtime.start());
   runtime.arm();
 
-  auto outcome = dojio::SharedValue<MetadataOutcome>::make(std::pmr::new_delete_resource());
+  auto outcome = dojio::SharedValue<MetadataOutcome>::make();
   hyperpix::read_metadata_async(runtime, "/nonexistent/hyperpix/picture.heic",
                                 [outcome](hyperpix::Result<hyperpix::PhotoMetadata> metadata) {
                                   if (!metadata.has_value()) {

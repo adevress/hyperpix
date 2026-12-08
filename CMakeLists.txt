@@ -303,6 +303,8 @@ if(BUILD_TESTING)
 
   hyperpix_add_test(hyperpix_tests unit tests/test_core.cpp)
   hyperpix_add_test(hyperpix_user_tests unit tests/test_user.cpp)
+  # End-to-end scan tests over the real reference pictures (test_data/).
+  hyperpix_add_test(hyperpix_scan_tests unit tests/test_scan.cpp)
   hyperpix_add_test(hyperpix_db_tests unit tests/test_db.cpp)
   hyperpix_add_test(hyperpix_metadata_tests unit tests/test_metadata.cpp)
   hyperpix_add_test(hyperpix_http_tests integration tests/test_http.cpp)

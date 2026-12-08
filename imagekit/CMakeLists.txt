@@ -4,7 +4,8 @@
 # previews. Decoding is memory-safe (Wuffs for JPEG/PNG, libwebp for WebP, a
 # hand-written ISO-BMFF container parser plus libde265 for HEIC). It performs no
 # application I/O of its own and owns no threads: the caller feeds it a memory
-# span and gets the derived WebP payloads back.
+# span (or a streamed DecodeSession fed in bounded chunks) and gets the derived
+# WebP payloads back.
 #
 # The full decoded frame is staged in a TMPDIR-backed scratch file (mmap), so
 # the process never keeps a full-resolution bitmap in RAM.
@@ -17,6 +18,7 @@ add_library(imagekit SHARED
   src/decode_wuffs.cpp
   src/decode_webp.cpp
   src/decode_heic.cpp
+  src/stream.cpp
   src/demo.cpp
   src/exif.cpp
 )

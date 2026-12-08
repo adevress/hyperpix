@@ -128,11 +128,15 @@ The listen host and port are **not** environment variables: they are the
 While the server runs, every account's `media_dir` is re-scanned for files added
 or changed outside Hyperpix (an external copy, rsync, a camera import, ...).
 New pictures and videos are indexed exactly like at account creation
-(recursively, media extensions only, de-duplicated by checksum) and become
-visible without a restart. A file already in the library is skipped without
-being read when its size and modification time still match the stored tuple;
-when the tuple changed it is re-indexed in place (same asset id). The same
-incremental scan can be triggered on demand with `user scan`.
+(recursively, media extensions only; identity is a hash-free tuple of name,
+mtime, size, resolution, capture time and optional camera unique id) and become
+visible without a restart. The scan runs fully asynchronously on the event
+loop: a first listing counts the media files, then a second interruptible
+listing indexes them at most 64 at a time, reading every picture in 256 KiB
+chunks. A file already in the library is skipped without being opened when its
+size and modification time still match the stored tuple; when the tuple changed
+it is re-indexed in place (same asset id). The same incremental scan can be
+triggered on demand with `user scan`.
 
 - Interval: `HYPERPIX_RESCAN_INTERVAL` seconds (default **600**, i.e. 10 min;
   `0` disables it).

@@ -33,8 +33,4 @@ struct FileStat {
 /// Idempotent on an existing tree.
 [[nodiscard]] VoidResult create_directories(const std::string& path);
 
-/// Recursively lists the regular files below root through dojio list_recursive
-/// (opendir/readdir, like find(1)). Paths are absolute when root is absolute.
-[[nodiscard]] Result<std::vector<std::string>> list_directory_recursive(const std::string& root);
-
 } // namespace hyperpix

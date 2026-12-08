@@ -56,6 +56,15 @@ let
   base_dojio = dependencies.extra_deps.dojio or deps_pkgs.dojio;
   base_kiwaii = dependencies.extra_deps.kiwaii or deps_pkgs.kiwaii;
 
+  # dojio renamed SharedValue/BoxPtr::make(resource, ...) to
+  # make_with_allocator(resource, ...); the pinned kiwaii revision still calls
+  # the old form, so apply the mechanical rename here.
+  patch_kiwaii =
+    pkg:
+    pkg.overrideAttrs (prev: {
+      patches = (prev.patches or [ ]) ++ [ ./misc/kiwaii-dojio-make-with-allocator.patch ];
+    });
+
   # GCC 15 cannot link GCC 14 LTO bytecode from upstream dojio's default
   # GCC-14+LTO archive; when we upgraded stdenv to gcc15Stdenv, disable LTO on
   # dojio so its archive links cleanly with GCC 15 (and also with clang in the
@@ -66,11 +75,12 @@ let
     else
       base_dojio;
 
-  gcc_kiwaii =
+  gcc_kiwaii = patch_kiwaii (
     if gcc_stdenv != deps_pkgs.stdenv then
       base_kiwaii.override { dojio = gcc_dojio; }
     else
-      base_kiwaii;
+      base_kiwaii
+  );
 
   hyperpix = deps_pkgs.callPackage ./package.nix (
     dependencies.extra_deps
@@ -90,14 +100,15 @@ let
         dojio_lto = false;
       };
 
-  resolved_kiwaii_clang =
+  resolved_kiwaii_clang = patch_kiwaii (
     if kiwaii-clang != null then
       kiwaii-clang
     else
       base_kiwaii.override {
         stdenv = clang_stdenv;
         dojio = resolved_dojio_clang;
-      };
+      }
+  );
 
   hyperpix-clang = hyperpix.override {
     stdenv = clang_stdenv;

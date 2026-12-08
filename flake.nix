@@ -13,9 +13,11 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-25.11";
-    # dojio 0.5.0 release commit (same revision used by kiwaii's packaging branch)
+    # dojio master: adds the limiter (bounded concurrency) and the interruptible
+    # recursive directory listing (readdir_recursive / RecursiveDirHandle) that
+    # the asynchronous scan relies on.
     dojio = {
-      url = "github:radiostreams/dojio/c8e001377dca83b2cd88a8bb42709b5e334f1bae";
+      url = "github:radiostreams/dojio/2a5591c432a4bdaf6b628229e38747c0f62f0ff8";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # kiwaii "packaging" branch

@@ -217,9 +217,6 @@ void Database::remove_index(rocksdb::WriteBatch& batch, const Asset& asset) {
   batch.Delete(rank_key("af", asset.owner_id, asset.taken_at, asset.id));
   batch.Delete(rank_key("ag", asset.owner_id, asset.taken_at, asset.id));
   batch.Delete(rank_key("at", asset.owner_id, asset.taken_at, asset.id));
-  if (!asset.checksum.empty()) {
-    batch.Delete("ac:" + asset.owner_id + ":" + asset.checksum);
-  }
 }
 
 void Database::add_index(rocksdb::WriteBatch& batch, const Asset& asset) {
@@ -233,9 +230,6 @@ void Database::add_index(rocksdb::WriteBatch& batch, const Asset& asset) {
   // favorites stay in the main timeline as well as in the favorites page
   if (!asset.trashed() && !asset.archived() && asset.favorite()) {
     batch.Put(rank_key(view_prefix(AssetView::Favorites), asset.owner_id, asset.taken_at, asset.id), "");
-  }
-  if (!asset.checksum.empty() && !asset.trashed()) {
-    batch.Put("ac:" + asset.owner_id + ":" + asset.checksum, asset.id);
   }
 }
 
@@ -367,14 +361,6 @@ std::vector<Asset> Database::all_assets(std::string_view owner_id) {
   return result;
 }
 
-std::optional<Asset> Database::asset_by_checksum(std::string_view owner_id, std::string_view checksum) {
-  const auto id = get("ac:" + std::string{owner_id} + ":" + std::string{checksum});
-  if (!id.has_value()) {
-    return std::nullopt;
-  }
-  return asset(*id);
-}
-
 VoidResult Database::update_asset(const Asset& asset) {
   const auto previous = this->asset(asset.id);
   return put_asset(asset, previous);
@@ -402,13 +388,20 @@ VoidResult Database::remove_asset(const Asset& asset) {
 }
 
 std::vector<Asset> Database::duplicate_assets(std::string_view owner_id) {
+  // Hash-free duplicate detection: two assets are considered the same picture
+  // when their content identity matches (resolution, capture time, optional
+  // camera unique id and byte size). Name and mtime are deliberately excluded,
+  // so a re-imported or copied picture is reported as a duplicate.
   std::vector<Asset> result;
   std::unordered_map<std::string, std::string> seen;
   for (auto& asset : all_assets(owner_id)) {
-    if (asset.checksum.empty()) {
+    if (asset.trashed()) {
       continue;
     }
-    const auto [it, inserted] = seen.emplace(asset.checksum, asset.id);
+    const std::string key =
+        fmt::format("{}|{}x{}|{}|{}|{}", asset.file_size, asset.width, asset.height, asset.source_created_ms,
+                    asset.source_metadata_id, static_cast<std::int32_t>(asset.kind));
+    const auto [it, inserted] = seen.emplace(key, asset.id);
     if (!inserted) {
       result.push_back(asset);
     }

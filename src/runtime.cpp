@@ -129,7 +129,7 @@ void Runtime::disarm() {
 void Runtime::read_file_async(std::string path, UniqueFunction<void(Result<std::string>)> callback) {
   // Runs on the event-loop thread so every dojio operation is submitted there.
   post([this, path = std::move(path), callback = std::move(callback)]() mutable {
-    dojio::SharedValue<AsyncRead> state = dojio::SharedValue<AsyncRead>::make(std::pmr::new_delete_resource());
+    dojio::SharedValue<AsyncRead> state = dojio::SharedValue<AsyncRead>::make();
     state->path = std::move(path);
     state->callback = std::move(callback);
     engine_.submit(dojio::open_at(state->path, O_RDONLY | O_CLOEXEC),
