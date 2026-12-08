@@ -74,7 +74,6 @@ struct Asset {
   std::string original_name;
   std::string original_path;
   std::string mime_type;
-  std::string checksum;
   std::string thumbnail_path;
   std::string preview_path;
   std::uint64_t file_size = 0;
@@ -84,6 +83,10 @@ struct Asset {
   /// differs from the on-disk file, so an unchanged picture is never re-read.
   std::int64_t source_mtime_ns = 0;
   std::int64_t source_created_ms = 0;
+  /// Optional camera-assigned unique id read from the picture metadata (EXIF
+  /// ImageUniqueID). Empty when the picture carries none. Part of the identity
+  /// tuple, hashes are never computed.
+  std::string source_metadata_id;
   std::int32_t width = 0;
   std::int32_t height = 0;
   std::int64_t taken_at = 0; // ms, used as the timeline sort key

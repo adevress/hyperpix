@@ -111,7 +111,7 @@ Result<std::string> read_file_dojio(const std::string& path) {
   if (engine == nullptr) {
     return tl::unexpected(std::string{"io_uring unavailable"});
   }
-  dojio::SharedValue<IoState> state = dojio::SharedValue<IoState>::make(std::pmr::new_delete_resource());
+  dojio::SharedValue<IoState> state = dojio::SharedValue<IoState>::make();
   engine->submit(dojio::open_at(path, O_RDONLY | O_CLOEXEC),
                  [state, path](dojio::RingEngine& ring, dojio::Result<dojio::OpenAtResult> opened) {
                    if (!opened.has_value()) {
@@ -147,7 +147,7 @@ VoidResult write_file_dojio(const std::string& path, std::string_view data) {
     return tl::unexpected(std::string{"io_uring unavailable"});
   }
   auto payload = std::make_shared<const std::string>(data);
-  dojio::SharedValue<IoState> state = dojio::SharedValue<IoState>::make(std::pmr::new_delete_resource());
+  dojio::SharedValue<IoState> state = dojio::SharedValue<IoState>::make();
   engine->submit(dojio::open_at(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644),
                  [state, path, payload](dojio::RingEngine& ring, dojio::Result<dojio::OpenAtResult> opened) {
                    if (!opened.has_value()) {
@@ -169,10 +169,11 @@ VoidResult write_file_dojio(const std::string& path, std::string_view data) {
 }
 
 // ---------------------------------------------------------------------------
-// Recursive directory creation and scanning through dojio (mkdir_recursive and
-// list_recursive). Both run on the caller's worker thread: the engine is driven
-// to completion there, but every filesystem operation is issued through
-// io_uring instead of the blocking std::filesystem traversal helpers.
+// Recursive directory creation through dojio (mkdir_recursive). It runs on the
+// calling thread: the engine is driven to completion there, but every
+// filesystem operation is issued through io_uring instead of the blocking
+// std::filesystem helpers. Directory scanning is not done here: the media scan
+// walks the tree asynchronously with readdir_recursive (see library.cpp).
 // ---------------------------------------------------------------------------
 
 struct MkdirState {
@@ -186,7 +187,7 @@ VoidResult create_directories_dojio(const std::string& path) {
   if (engine == nullptr) {
     return tl::unexpected(std::string{"io_uring unavailable"});
   }
-  dojio::SharedValue<MkdirState> state = dojio::SharedValue<MkdirState>::make(std::pmr::new_delete_resource());
+  dojio::SharedValue<MkdirState> state = dojio::SharedValue<MkdirState>::make();
   dojio::mkdir_recursive(*engine, path, 0755,
                          [state, path](dojio::RingEngine&, dojio::Result<void> result) {
                            if (!result.has_value()) {
@@ -206,52 +207,6 @@ VoidResult create_directories_dojio(const std::string& path) {
   return {};
 }
 
-struct ScanState {
-  bool done = false;
-  bool failed = false;
-  std::string error;
-  std::vector<std::string> paths;
-};
-
-Result<std::vector<std::string>> list_directory_recursive_dojio(const std::string& root) {
-  dojio::RingEngine* engine = scratch_engine();
-  if (engine == nullptr) {
-    return tl::unexpected(std::string{"io_uring unavailable"});
-  }
-  dojio::SharedValue<ScanState> state = dojio::SharedValue<ScanState>::make(std::pmr::new_delete_resource());
-  dojio::ListRecursiveOptions options;
-  options.readdir.bulk_size = 64;
-  options.follow_symlinks = false; // do not recurse through links (cycle safety)
-  std::pmr::memory_resource* resource = std::pmr::new_delete_resource();
-  std::pmr::string root_path(root.data(), root.size(), resource);
-  dojio::list_recursive(*engine, std::move(root_path), options, resource,
-                        [state](dojio::RingEngine&, dojio::Result<dojio::DirEntryOpt> result)
-                            -> dojio::OperationAction {
-                          if (!result.has_value()) {
-                            state->failed = true;
-                            state->error = fmt::format("scan: {}", dojio::detail::describe(result.error()));
-                            return dojio::OperationAction::Stop;
-                          }
-                          if (!result->has_value()) {
-                            state->done = true;
-                            return dojio::OperationAction::Continue;
-                          }
-                          const dojio::DirEntry& entry = result->value();
-                          if (entry.type == dojio::DirEntryType::Regular) {
-                            state->paths.emplace_back(entry.name);
-                          }
-                          return dojio::OperationAction::Continue;
-                        });
-  engine->process(dojio::RingEngine::ProcessMode::Batch);
-  if (state->failed) {
-    return tl::unexpected(std::move(state->error));
-  }
-  if (!state->done) {
-    return tl::unexpected(fmt::format("scan {}: io_uring did not complete", root));
-  }
-  return std::move(state->paths);
-}
-
 } // namespace
 
 Result<FileStat> stat_file_dojio(const std::string& path) {
@@ -259,7 +214,7 @@ Result<FileStat> stat_file_dojio(const std::string& path) {
   if (engine == nullptr) {
     return tl::unexpected(std::string{"io_uring unavailable"});
   }
-  dojio::SharedValue<StatState> state = dojio::SharedValue<StatState>::make(std::pmr::new_delete_resource());
+  dojio::SharedValue<StatState> state = dojio::SharedValue<StatState>::make();
   engine->submit(dojio::open_at(path, O_RDONLY | O_CLOEXEC),
                  [state, path](dojio::RingEngine& ring, dojio::Result<dojio::OpenAtResult> opened) {
                    if (!opened.has_value()) {
@@ -305,13 +260,6 @@ VoidResult create_directories(const std::string& path) {
     return {};
   }
   return create_directories_dojio(path);
-}
-
-Result<std::vector<std::string>> list_directory_recursive(const std::string& root) {
-  if (root.empty()) {
-    return std::vector<std::string>{};
-  }
-  return list_directory_recursive_dojio(root);
 }
 
 } // namespace hyperpix

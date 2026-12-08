@@ -1,0 +1,96 @@
+diff --git a/demo/http_ping_pong.cpp b/demo/http_ping_pong.cpp
+index f70db5d..a817801 100644
+--- a/demo/http_ping_pong.cpp
++++ b/demo/http_ping_pong.cpp
+@@ -246,7 +246,7 @@ int main(int argc, char** argv) {
+       }
+     };
+ 
+-    dojio::SharedValue<State> state = dojio::SharedValue<State>::make(std::pmr::new_delete_resource());
++    dojio::SharedValue<State> state = dojio::SharedValue<State>::make_with_allocator(std::pmr::new_delete_resource());
+     state->engine = &**engine;
+     state->client = &client;
+     state->resource = &pool;
+diff --git a/src/kiwaii/dns/resolver.cpp b/src/kiwaii/dns/resolver.cpp
+index 10ff8a7..2fec4b7 100644
+--- a/src/kiwaii/dns/resolver.cpp
++++ b/src/kiwaii/dns/resolver.cpp
+@@ -400,7 +400,7 @@ void Resolver::resolve(std::string_view name, RecordType type, ResolveCallback c
+ 
+   const std::uint16_t id = next_id_;
+   next_id_ = static_cast<std::uint16_t>(next_id_ + 1);
+-  auto query = dojio::SharedValue<Query>::make(std::pmr::new_delete_resource(), *engine_, options_, nameservers_,
++  auto query = dojio::SharedValue<Query>::make_with_allocator(std::pmr::new_delete_resource(), *engine_, options_, nameservers_,
+                                                std::move(candidates), type, std::move(callback), id);
+   query->start(query);
+ }
+diff --git a/src/kiwaii/http/client.cpp b/src/kiwaii/http/client.cpp
+index ac0a781..51c1a11 100644
+--- a/src/kiwaii/http/client.cpp
++++ b/src/kiwaii/http/client.cpp
+@@ -683,7 +683,7 @@ struct HttpClient::State {
+ // ---------------------------------------------------------------- HttpClient
+ 
+ HttpClient::HttpClient(dojio::RingEngine& reactor, ClientOptions options)
+-    : state_(dojio::SharedValue<State>::make(std::pmr::new_delete_resource(), reactor, std::move(options))) {}
++    : state_(dojio::SharedValue<State>::make_with_allocator(std::pmr::new_delete_resource(), reactor, std::move(options))) {}
+ 
+ HttpClient::~HttpClient() {
+   // last-resort cleanup: normally close() is called and the reactor is drained first
+diff --git a/src/kiwaii/http/server.cpp b/src/kiwaii/http/server.cpp
+index df0b880..0b1f9b4 100644
+--- a/src/kiwaii/http/server.cpp
++++ b/src/kiwaii/http/server.cpp
+@@ -596,7 +596,7 @@ void HttpServer::Core::on_accept(const Ptr& self, dojio::Result<dojio::AcceptRes
+     // pool exhausted (too many concurrent connections): close immediately
+     reactor_.submit(dojio::close(r->fd), [](dojio::RingEngine&, dojio::Result<dojio::CloseResult>) {});
+   } else {
+-    auto conn = dojio::SharedValue<Conn>::make(std::pmr::new_delete_resource(), this, r->fd, std::move(*buf));
++    auto conn = dojio::SharedValue<Conn>::make_with_allocator(std::pmr::new_delete_resource(), this, r->fd, std::move(*buf));
+     conns_.push_back(conn);
+     conn->start(conn);
+   }
+@@ -657,7 +657,7 @@ HttpServer::HttpServer(dojio::RingEngine& reactor, dojio::Ipv4Endpoint endpoint,
+ 
+ HttpServer::HttpServer(dojio::RingEngine& reactor, dojio::Ipv4Endpoint endpoint, AsyncRequestHandler handler,
+                        ServerOptions options)
+-    : core_(dojio::SharedValue<Core>::make(std::pmr::new_delete_resource(), reactor, endpoint, std::move(handler),
++    : core_(dojio::SharedValue<Core>::make_with_allocator(std::pmr::new_delete_resource(), reactor, endpoint, std::move(handler),
+                                            std::move(options))) {}
+ 
+ HttpServer::~HttpServer() {
+diff --git a/src/kiwaii/tls/tls.cpp b/src/kiwaii/tls/tls.cpp
+index f74c442..daf0515 100644
+--- a/src/kiwaii/tls/tls.cpp
++++ b/src/kiwaii/tls/tls.cpp
+@@ -97,7 +97,7 @@ dojio::SharedValue<Context> Context::create(std::string_view ca_file, bool verif
+   if (!verify_peer) {
+     // accept any peer certificate, self-signed included (curl -k / --insecure)
+     SSL_CTX_set_verify(impl->ctx, SSL_VERIFY_NONE, nullptr); // C API boundary
+-    return dojio::SharedValue<Context>::make(std::pmr::new_delete_resource(), std::move(impl));
++    return dojio::SharedValue<Context>::make_with_allocator(std::pmr::new_delete_resource(), std::move(impl));
+   }
+   SSL_CTX_set_verify(impl->ctx, SSL_VERIFY_PEER, nullptr); // C API boundary
+   const bool trust_loaded = ca_file.empty()
+@@ -109,7 +109,7 @@ dojio::SharedValue<Context> Context::create(std::string_view ca_file, bool verif
+     SSL_CTX_free(impl->ctx); // C API boundary
+     return {};
+   }
+-  return dojio::SharedValue<Context>::make(std::pmr::new_delete_resource(), std::move(impl));
++  return dojio::SharedValue<Context>::make_with_allocator(std::pmr::new_delete_resource(), std::move(impl));
+ }
+ 
+ Session::Session(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+diff --git a/src/kwi/main.cpp b/src/kwi/main.cpp
+index 5f41319..903f146 100644
+--- a/src/kwi/main.cpp
++++ b/src/kwi/main.cpp
+@@ -415,7 +415,7 @@ int run_fetch(int argc, char** argv) {
+     return 1;
+   }
+ 
+-  dojio::SharedValue<Fetcher> fetcher = dojio::SharedValue<Fetcher>::make(std::pmr::new_delete_resource(), **engine,
++  dojio::SharedValue<Fetcher> fetcher = dojio::SharedValue<Fetcher>::make_with_allocator(std::pmr::new_delete_resource(), **engine,
+                                                                           *resolver, fetch_options, std::move(urls));
+   fetcher->run(fetcher);
+   return fetcher->failed() ? 1 : 0;

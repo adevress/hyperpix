@@ -21,7 +21,7 @@ using hyperpix::mime_type_for;
 using hyperpix::parse_cookies;
 using hyperpix::parse_form;
 using hyperpix::random_uuid;
-using hyperpix::blake2s_hex;
+
 using hyperpix::verify_password;
 
 namespace {
@@ -116,8 +116,7 @@ TEST_CASE("malformed password hashes are rejected without throwing") {
   CHECK_FALSE(verify_password("x", "pbkdf2$120000$0$0"));
 }
 
-TEST_CASE("checksums and identifiers are stable") {
-  CHECK(blake2s_hex("abc") == "508c5e8c327c14e2e1a72ba34eeb452f37458b209ed63a294d999b4c86675982");
+TEST_CASE("identifiers are stable") {
   const std::string id = random_uuid();
   CHECK(id.size() == 36);
   CHECK(id[8] == '-');
@@ -131,7 +130,6 @@ TEST_CASE("asset records survive an encode/decode round-trip") {
   asset.original_name = "test.jpg";
   asset.original_path = "/tmp/test.jpg";
   asset.mime_type = "image/jpeg";
-  asset.checksum = blake2s_hex("payload");
   asset.file_size = 1234;
   asset.width = 640;
   asset.height = 480;
@@ -146,19 +144,20 @@ TEST_CASE("asset records survive an encode/decode round-trip") {
   asset.tags = {"travel", "family"};
   asset.source_mtime_ns = 1'700'000'123'456'789;
   asset.source_created_ms = 1'699'999'000'000;
+  asset.source_metadata_id = "camera-unique-id";
 
   const std::string encoded = encode_asset(asset);
   const auto decoded = decode_asset(encoded);
   REQUIRE(decoded.has_value());
   CHECK(decoded->id == asset.id);
   CHECK(decoded->owner_id == asset.owner_id);
-  CHECK(decoded->checksum == asset.checksum);
   CHECK(decoded->file_size == asset.file_size);
   CHECK(decoded->favorite());
   CHECK(decoded->exif.model == "ILCE-7M4");
   CHECK(decoded->tags.size() == 2);
   CHECK(decoded->source_mtime_ns == asset.source_mtime_ns);
   CHECK(decoded->source_created_ms == asset.source_created_ms);
+  CHECK(decoded->source_metadata_id == asset.source_metadata_id);
 }
 
 TEST_CASE("form, cookie and escaping helpers") {

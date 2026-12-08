@@ -10,7 +10,12 @@
 #include <string>
 #include <string_view>
 
+#include "metadata.hpp"
 #include "models.hpp"
+
+namespace imagekit {
+struct DerivedImages;
+} // namespace imagekit
 
 namespace hyperpix {
 
@@ -38,6 +43,14 @@ struct DerivedImages {
 /// is only a hint: the container is detected from the payload itself. Returns an
 /// empty structure when the payload carries no EXIF block.
 [[nodiscard]] Exif read_exif(std::string_view bytes, std::string_view mime_type = {});
+
+/// Maps an already-parsed PhotoMetadata onto the persisted Exif fields, so the
+/// scan (which extracts the metadata once) does not re-parse the payload.
+[[nodiscard]] Exif to_exif(const PhotoMetadata& metadata);
+
+/// Maps an imagekit result (produced by a streamed DecodeSession) onto the
+/// hyperpix-facing DerivedImages, so the scan does not re-decode the picture.
+[[nodiscard]] DerivedImages to_derived_images(const imagekit::DerivedImages& derived);
 
 /// Renders a deterministic synthetic picture encoded as WebP, used to seed the
 /// demo library.

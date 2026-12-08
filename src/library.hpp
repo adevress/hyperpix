@@ -6,6 +6,11 @@
 /// already exist there are indexed in place, and every upload is written into
 /// that folder. Users without a folder fall back to the managed originals
 /// directory. Thumbnails/previews are always generated into the cache folder.
+///
+/// Scanning is fully asynchronous: `scan_directory` / `scan_library` are
+/// continuation-passing-style over a single dojio engine, single-threaded and
+/// queue-free. Two asynchronous wait wrappers (`*_wait`) drive a private engine
+/// to completion for callers that are synchronous by nature (the CLI, tests).
 
 #include <cstdint>
 #include <optional>
@@ -18,6 +23,10 @@
 #include "unique_function.hpp"
 #include "util.hpp"
 
+namespace dojio {
+class RingEngine;
+} // namespace dojio
+
 namespace hyperpix {
 
 struct StoredAsset {
@@ -26,9 +35,9 @@ struct StoredAsset {
 };
 
 /// Outcome of a media-directory scan. `added` counts files newly indexed,
-/// `updated` files that were already indexed but whose (path, mtime, size,
-/// capture time) tuple changed on disk, and `skipped` files already indexed
-/// with an unchanged tuple (they are not even re-read).
+/// `updated` files that were already indexed but whose (mtime, size) tuple
+/// changed on disk, and `skipped` files already indexed with an unchanged tuple
+/// (they are not even opened).
 struct ScanReport {
   std::uint64_t added = 0;
   std::uint64_t updated = 0;
@@ -37,18 +46,17 @@ struct ScanReport {
 
 /// Stores one uploaded file. When media_dir is not empty the file is written
 /// there, otherwise into the managed originals directory. Derived images go
-/// into data_dir (the account's internal directory). `fallback_taken` is kept
-/// for API compatibility and ignored: the capture time always comes from the
-/// picture metadata, or is 0 (the "Time unknown" bucket).
+/// into data_dir (the account's internal directory). The capture time always
+/// comes from the picture metadata, or is 0 (the "Time unknown" bucket).
 [[nodiscard]] Result<StoredAsset> store_asset_bytes(const Config& config, Database& db, const std::string& owner_id,
                                                     const std::string& media_dir, const std::string& data_dir,
                                                     const std::string& filename, std::string_view bytes,
                                                     std::string_view mime_type = {}, std::int64_t fallback_taken = 0);
 
-/// One step of a media-directory scan. `total` is 0 while the directory is
-/// still being listed; afterwards it is the number of files to inspect.
-/// `indexed` counts the assets newly added so far and `current` names the file
-/// being processed.
+/// One step of a media-directory scan. `total` is 0 while the first,
+/// counting listing is still running; afterwards it is the number of media
+/// files to inspect. `scanned` counts inspected files and `indexed` counts the
+/// assets added or updated so far; `current` names the file being processed.
 struct ScanProgress {
   std::uint64_t scanned = 0;
   std::uint64_t total = 0;
@@ -57,24 +65,43 @@ struct ScanProgress {
 };
 
 /// Optional sink for scan progress (the CLI wires it to a terminal progress
-/// bar). A null argument disables reporting entirely.
+/// bar). A null argument disables reporting entirely. It must outlive the scan.
 using ScanProgressFn = UniqueFunction<void(const ScanProgress&)>;
 
-/// Indexes in place every media file below dir. Files already part of the
-/// user's library are skipped without being read when their size and
-/// modification time still match; a file whose tuple changed is re-indexed in
-/// place (same asset id, so albums, tags and favorites are kept). Returns the
-/// added/updated/skipped counts.
-[[nodiscard]] Result<ScanReport> sync_directory(const Config& config, Database& db, const User& user,
-                                                const std::string& dir, ScanProgressFn* progress = nullptr);
+/// Completion of an asynchronous scan: the report, or the error that stopped it.
+/// Always invoked exactly once, on the engine thread.
+using ScanDoneFn = UniqueFunction<void(Result<ScanReport>)>;
 
-/// Indexes the user's media directory (a no-op when none is set).
-[[nodiscard]] Result<ScanReport> sync_library(const Config& config, Database& db, const User& user,
-                                              ScanProgressFn* progress = nullptr);
+/// Asynchronously indexes in place every media file below `dir`, on `engine`.
+///
+/// The scan is one single-threaded continuation-passing pipeline: a first
+/// recursive listing counts the media files (the progress total), then a second
+/// interruptible listing drives the scan. At most 64 files are in flight at any
+/// time, bounded by a dojio limiter; when all slots are busy the listing pauses
+/// (the RecursiveDirHandle is moved out) and resumes when a slot frees, so no
+/// path queue is ever built. Each picture is read in 256 KiB chunks through
+/// dojio and fed to an imagekit DecodeSession, so no whole image is ever held in
+/// memory. Files already indexed with the same (mtime, size) tuple are skipped
+/// without being opened.
+///
+/// `config` and `db` must outlive the scan. `progress` (when non-null) must
+/// outlive the scan. `on_done` is invoked once with the added/updated/skipped
+/// counts, or the error that stopped the scan. `user` is copied into the scan.
+void scan_directory(dojio::RingEngine& engine, const Config& config, Database& db, const User& user,
+                    std::string dir, ScanProgressFn* progress, ScanDoneFn on_done);
 
-/// Alias of sync_directory, kept for callers that import a specific folder.
-[[nodiscard]] Result<ScanReport> import_directory(const Config& config, Database& db, const User& user,
-                                                  const std::string& dir, ScanProgressFn* progress = nullptr);
+/// Asynchronous scan of the user's media directory (an empty report when none is
+/// set).
+void scan_library(dojio::RingEngine& engine, const Config& config, Database& db, const User& user,
+                  ScanProgressFn* progress, ScanDoneFn on_done);
+
+/// Drives a private engine until the scan completes and returns its report.
+/// Convenience for synchronous callers (the CLI, tests); the scanning itself is
+/// the exact same asynchronous pipeline as scan_directory.
+[[nodiscard]] Result<ScanReport> scan_directory_wait(const Config& config, Database& db, const User& user,
+                                                     const std::string& dir, ScanProgressFn* progress = nullptr);
+[[nodiscard]] Result<ScanReport> scan_library_wait(const Config& config, Database& db, const User& user,
+                                                   ScanProgressFn* progress = nullptr);
 
 /// Creates a user with no password (chosen on first login) and indexes its
 /// media directory as the collection. The email must be a valid email address;

@@ -33,6 +33,7 @@ constexpr ExifTag k_exif_tag_image_height = static_cast<ExifTag>(0x0101);
 constexpr ExifTag k_exif_tag_offset_time_original = static_cast<ExifTag>(0x9011);
 constexpr ExifTag k_exif_tag_sub_sec_time_original = static_cast<ExifTag>(0x9291);
 constexpr ExifTag k_exif_tag_sub_sec_time_digitized = static_cast<ExifTag>(0x9292);
+constexpr ExifTag k_exif_tag_image_unique_id = static_cast<ExifTag>(0xA420);
 
 /// Local wall-clock decomposition of an EXIF timestamp.
 struct WallTime {
@@ -658,6 +659,9 @@ void fill_metadata(ExifData* data, PhotoMetadata& out) {
   out.model = exif_string(data, EXIF_TAG_MODEL);
   out.lens = exif_string(data, EXIF_TAG_LENS_MODEL);
   out.software = exif_string(data, EXIF_TAG_SOFTWARE);
+  // Optional camera-assigned unique id (EXIF ImageUniqueID), part of the asset
+  // identity tuple when present.
+  out.unique_id = exif_string(data, k_exif_tag_image_unique_id);
 
   if (auto pixel_width = exif_integer(data, EXIF_TAG_PIXEL_X_DIMENSION)) {
     out.width = *pixel_width;

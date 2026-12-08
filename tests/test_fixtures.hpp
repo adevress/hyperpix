@@ -102,11 +102,9 @@ inline Asset make_asset(const Config& config, Database& db, const std::string& o
   asset.uploaded_at = now_ms();
   asset.updated_at = asset.uploaded_at;
   asset.kind = kind;
-  asset.checksum = blake2s_hex(asset.id);
   if (write_bytes && kind == AssetKind::Image) {
     const std::string jpeg = render_demo_image(16, 16, static_cast<std::uint32_t>(taken_at % 97));
     asset.file_size = jpeg.size();
-    asset.checksum = blake2s_hex(jpeg);
     (void)write_file(asset.original_path, jpeg);
   }
   (void)db.put_asset(asset);

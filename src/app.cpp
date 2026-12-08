@@ -600,7 +600,6 @@ void App::seed_demo() {
     asset.original_name = fmt::format("IMG_{:04}.webp", 1000 + i);
     asset.original_path = original;
     asset.mime_type = "image/webp";
-    asset.checksum = blake2s_hex(webp);
     asset.file_size = webp.size();
     asset.width = derived.info.width;
     asset.height = derived.info.height;
@@ -648,7 +647,6 @@ void App::seed_demo() {
     const DerivedImages derived = derive_images(webp, "image/webp");
     (void)write_file(asset.thumbnail_path, derived.thumbnail_webp);
     (void)write_file(asset.preview_path, derived.preview_webp);
-    asset.checksum = blake2s_hex(webp);
     asset.mime_type = "image/webp";
     asset.file_size = webp.size();
     asset.taken_at = now - static_cast<std::int64_t>(1 + i % 2) * 365 * 86'400'000;
@@ -1532,12 +1530,12 @@ HttpResponse App::route(const HttpRequest& request) {
     const auto duplicates = db_.duplicate_assets(user.id);
     const Stats stats = db_.stats(user.id);
     std::string body = page_head("Utilities", "Maintenance tools for your library");
-    body += fmt::format(R"(<div class="cards"><div class="card"><div class="stat">{}</div><h3>Assets</h3><p>{}</p></div><div class="card"><div class="stat">{}</div><h3>Storage used</h3><p>{}</p></div><div class="card"><div class="stat">{}</div><h3>Duplicates</h3><p>same checksum</p></div><div class="card"><div class="stat">{}</div><h3>In trash</h3><p>{} day retention</p></div></div>)",
+    body += fmt::format(R"(<div class="cards"><div class="card"><div class="stat">{}</div><h3>Assets</h3><p>{}</p></div><div class="card"><div class="stat">{}</div><h3>Storage used</h3><p>{}</p></div><div class="card"><div class="stat">{}</div><h3>Duplicates</h3><p>same size and capture</p></div><div class="card"><div class="stat">{}</div><h3>In trash</h3><p>{} day retention</p></div></div>)",
                       human_count(stats.assets), human_size(stats.bytes), human_size(stats.bytes), human_size(stats.bytes), duplicates.size(), stats.trashed, config_.trash_retention_days);
     if (!duplicates.empty()) {
       body += R"(<h2 class="section-title">Duplicate photos</h2>)" + asset_grid(duplicates);
     }
-    body += fmt::format(R"(<div class="card" style="margin-top:18px"><h3>Find & remove duplicates</h3><p>Removes every asset whose checksum already exists in your library.</p><form method="post" action="/admin/dedupe" hx-post="/admin/dedupe"><button class="btn danger" type="submit">Remove duplicates</button></form></div>)");
+    body += fmt::format(R"(<div class="card" style="margin-top:18px"><h3>Find & remove duplicates</h3><p>Removes every asset whose size, resolution and capture time already exist in your library.</p><form method="post" action="/admin/dedupe" hx-post="/admin/dedupe"><button class="btn danger" type="submit">Remove duplicates</button></form></div>)");
     return HttpResponse::html(200, shell_for(*this, db_, user, "utilities", "Utilities", body, request));
   }
   if (method == "GET" && path == "/settings") {

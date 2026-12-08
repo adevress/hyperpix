@@ -70,6 +70,9 @@ struct PhotoMetadata {
   std::string model;
   std::string lens;
   std::string software;
+  /// Camera-assigned unique id (EXIF ImageUniqueID), empty when absent. Used
+  /// as the optional component of the asset identity tuple.
+  std::string unique_id;
 
   // Capture time, in the local time recorded by the camera.
   std::string created_at;         // "2019-04-05 15:38:18"
