@@ -34,7 +34,7 @@ TEST_CASE("runtime: pictures are read through the dojio async path") {
 
   auto engine = dojio::RingEngine::create(dojio::RingEngineOptions{.entries = 256});
   REQUIRE(engine.has_value());
-  hyperpix::Runtime runtime{**engine, 1};
+  hyperpix::Runtime runtime{**engine};
   REQUIRE(runtime.start());
   runtime.arm();
 
@@ -61,7 +61,7 @@ TEST_CASE("runtime: a missing file reports an error instead of hanging") {
   hyperpix::test::TempDir dir;
   auto engine = dojio::RingEngine::create(dojio::RingEngineOptions{.entries = 256});
   REQUIRE(engine.has_value());
-  hyperpix::Runtime runtime{**engine, 1};
+  hyperpix::Runtime runtime{**engine};
   REQUIRE(runtime.start());
   runtime.arm();
 

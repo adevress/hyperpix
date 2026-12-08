@@ -20,8 +20,11 @@
   rocksdb,
   libexif,
   libwebp,
-  vips,
+  # image codecs for imagekit: memory-safe JPEG/PNG decoding and HEVC
+  wuffs,
+  libde265,
   openssl,
+  # kiwaii (static) links zlib for its HTTP compression support
   zlib,
   # reference implementation used by the metadata check phase
   exiftool,
@@ -106,7 +109,8 @@ stdenv.mkDerivation {
     rocksdb
     libexif
     libwebp
-    vips
+    wuffs
+    libde265
     openssl
     zlib
   ];

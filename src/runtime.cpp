@@ -87,11 +87,9 @@ void read_next(dojio::RingEngine& engine, dojio::SharedValue<AsyncRead> state) {
 
 } // namespace
 
-Runtime::Runtime(dojio::RingEngine& engine, std::uint32_t threads)
-    : engine_(engine), thread_count_(threads == 0 ? 1 : threads) {}
+Runtime::Runtime(dojio::RingEngine& engine) : engine_(engine) {}
 
 Runtime::~Runtime() {
-  stop_workers();
   if (read_op_.value != 0) {
     engine_.cancel(read_op_);
     read_op_ = dojio::k_invalid_operation_id;
@@ -106,16 +104,6 @@ Runtime::~Runtime() {
   }
 }
 
-void Runtime::stop_workers() {
-  stopping_.store(true);
-  cv_.notify_all();
-  for (auto& thread : threads_) {
-    if (thread.joinable()) {
-      thread.join();
-    }
-  }
-}
-
 bool Runtime::start() {
   std::array<std::int32_t, 2> fds{-1, -1};
   if (::pipe2(fds.data(), O_NONBLOCK | O_CLOEXEC) != 0) { // C API boundary
@@ -124,24 +112,18 @@ bool Runtime::start() {
   }
   wake_read_ = fds[0];
   wake_write_ = fds[1];
-  for (std::uint32_t i = 0; i < thread_count_; i += 1) {
-    threads_.emplace_back([this] { worker_loop(); });
-  }
   return true;
 }
 
 void Runtime::arm() { arm_read(); }
 
 void Runtime::disarm() {
-  stopping_.store(true);
+  stopping_ = true;
   if (wake_write_ >= 0) {
     const char byte = 'x';
     const ssize_t written = ::write(wake_write_, &byte, 1); // C API boundary
     (void)written; // a full pipe already has a byte ready for the pending read
   }
-  // Join the worker pool before returning: the caller tears the server down as
-  // soon as this returns, and a worker job may still reference its state.
-  stop_workers();
 }
 
 void Runtime::read_file_async(std::string path, UniqueFunction<void(Result<std::string>)> callback) {
@@ -178,47 +160,24 @@ void Runtime::read_file_async(std::string path, UniqueFunction<void(Result<std::
 }
 
 void Runtime::submit(UniqueFunction<void()> job) {
-  {
-    std::lock_guard lock{mutex_};
-    jobs_.push_back(std::move(job));
+  try {
+    job();
+  } catch (const std::exception& error) {
+    fmt::print(stderr, "hyperpix job: {}\n", error.what());
+  } catch (...) {
+    fmt::print(stderr, "hyperpix job: unknown error\n");
   }
-  cv_.notify_one();
 }
 
 void Runtime::post(UniqueFunction<void()> completion) {
-  {
-    std::lock_guard lock{mutex_};
-    completions_.push_back(std::move(completion));
-  }
+  completions_.push_back(std::move(completion));
   const char byte = 'x';
   const ssize_t written = ::write(wake_write_, &byte, 1); // C API boundary
   (void)written; // a full pipe is fine: an earlier wakeup will drain the queue
 }
 
-void Runtime::worker_loop() {
-  for (;;) {
-    UniqueFunction<void()> job;
-    {
-      std::unique_lock lock{mutex_};
-      cv_.wait(lock, [this] { return stopping_.load() || !jobs_.empty(); });
-      if (stopping_.load() && jobs_.empty()) {
-        return;
-      }
-      job = std::move(jobs_.front());
-      jobs_.pop_front();
-    }
-    try {
-      job();
-    } catch (const std::exception& error) {
-      fmt::print(stderr, "hyperpix worker: {}\n", error.what());
-    } catch (...) {
-      fmt::print(stderr, "hyperpix worker: unknown error\n");
-    }
-  }
-}
-
 void Runtime::arm_read() {
-  if (stopping_.load() || wake_read_ < 0) {
+  if (stopping_ || wake_read_ < 0) {
     return;
   }
   std::array<std::uint8_t, 256> buffer{};
@@ -229,26 +188,15 @@ void Runtime::arm_read() {
       });
 }
 
-void Runtime::on_read(dojio::Result<dojio::ReadResult<std::array<std::uint8_t, 256>>> result) {
-  read_op_ = dojio::k_invalid_operation_id;
-  if (!result.has_value()) {
-    if (!stopping_.load()) {
-      arm_read();
-    }
-    return;
-  }
-  std::array<char, 512> drain{};
-  while (::read(wake_read_, drain.data(), drain.size()) > 0) { // C API boundary
-  }
+void Runtime::drain_completions() {
+  // Swap out first: a completion may post another completion, which must wait
+  // for the next wakeup instead of running inside this drain.
   std::deque<UniqueFunction<void()>> completions;
-  {
-    std::lock_guard lock{mutex_};
-    completions.swap(completions_);
-  }
-  if (stopping_.load()) {
-    return; // shutting down: drop queued completions instead of starting work
-  }
+  completions.swap(completions_);
   for (auto& completion : completions) {
+    if (stopping_) {
+      break;
+    }
     try {
       completion();
     } catch (const std::exception& error) {
@@ -257,7 +205,24 @@ void Runtime::on_read(dojio::Result<dojio::ReadResult<std::array<std::uint8_t, 2
       fmt::print(stderr, "hyperpix completion: unknown error\n");
     }
   }
-  if (!stopping_.load()) {
+}
+
+void Runtime::on_read(dojio::Result<dojio::ReadResult<std::array<std::uint8_t, 256>>> result) {
+  read_op_ = dojio::k_invalid_operation_id;
+  if (!result.has_value()) {
+    if (!stopping_) {
+      arm_read();
+    }
+    return;
+  }
+  std::array<char, 512> drain{};
+  while (::read(wake_read_, drain.data(), drain.size()) > 0) { // C API boundary
+  }
+  if (stopping_) {
+    return; // shutting down: drop queued completions instead of starting work
+  }
+  drain_completions();
+  if (!stopping_) {
     arm_read();
   }
 }

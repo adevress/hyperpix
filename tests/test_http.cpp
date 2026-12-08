@@ -408,12 +408,12 @@ TEST_CASE("http: WebP upload produces a JPEG thumbnail") {
   CHECK_FALSE(asset->thumbnail_path.empty());
   CHECK_FALSE(asset->preview_path.empty());
 
-  // the generated thumbnail is a real JPEG on disk
+  // the generated thumbnail is a real WebP on disk
   const auto thumbnail = hyperpix::read_file(asset->thumbnail_path);
   REQUIRE(thumbnail.has_value());
-  REQUIRE(thumbnail->size() >= 2);
-  CHECK(static_cast<std::uint8_t>((*thumbnail)[0]) == 0xFF);
-  CHECK(static_cast<std::uint8_t>((*thumbnail)[1]) == 0xD8);
+  REQUIRE(thumbnail->size() >= 12);
+  CHECK(thumbnail->compare(0, 4, "RIFF") == 0);
+  CHECK(thumbnail->compare(8, 4, "WEBP") == 0);
 }
 
 TEST_CASE("http: album add keeps every repeated asset_id") {

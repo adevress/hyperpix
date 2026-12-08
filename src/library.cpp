@@ -172,15 +172,15 @@ std::string derived_root(const Config& config, const std::string& data_dir) {
 /// Writes the derived thumbnail/preview for an asset into the account's data
 /// directory (its internal content), or the instance cache for legacy accounts.
 void write_derived(const Config& config, const std::string& data_dir, Asset& asset, const DerivedImages& derived) {
-  if (derived.thumbnail_jpeg.empty()) {
+  if (!derived.ok()) {
     return;
   }
   const std::string root = derived_root(config, data_dir);
   (void)create_directories(root);
-  asset.thumbnail_path = fmt::format("{}/{}_thumb.jpg", root, asset.id);
-  asset.preview_path = fmt::format("{}/{}_preview.jpg", root, asset.id);
-  if (!write_file(asset.thumbnail_path, derived.thumbnail_jpeg).has_value() ||
-      !write_file(asset.preview_path, derived.preview_jpeg).has_value()) {
+  asset.thumbnail_path = fmt::format("{}/{}_thumb.webp", root, asset.id);
+  asset.preview_path = fmt::format("{}/{}_preview.webp", root, asset.id);
+  if (!write_file(asset.thumbnail_path, derived.thumbnail_webp).has_value() ||
+      !write_file(asset.preview_path, derived.preview_webp).has_value()) {
     asset.thumbnail_path.clear();
     asset.preview_path.clear();
   }
@@ -199,7 +199,7 @@ void fill_asset(Asset& asset, const Config& config, const std::string& owner_id,
   asset.original_name = filename;
   asset.original_path = path;
   asset.mime_type = mime.empty() ? mime_type_for(filename) : std::string{mime};
-  asset.checksum = sha256_hex(bytes);
+  asset.checksum = blake2s_hex(bytes);
   asset.file_size = bytes.size();
   asset.width = derived.info.width;
   asset.height = derived.info.height;
@@ -239,7 +239,7 @@ Result<StoredAsset> store_asset_bytes(const Config& config, Database& db, const 
   if (bytes.empty()) {
     return tl::unexpected("empty file");
   }
-  const std::string checksum = sha256_hex(bytes);
+  const std::string checksum = blake2s_hex(bytes);
   if (const auto existing = db.asset_by_checksum(owner_id, checksum);
       existing.has_value() && !existing->trashed()) {
     return StoredAsset{.asset = *existing, .duplicate = true};
@@ -343,7 +343,7 @@ Result<ScanReport> sync_directory(const Config& config, Database& db, const User
       }
       continue;
     }
-    if (const auto existing = db.asset_by_checksum(user.id, sha256_hex(*content));
+    if (const auto existing = db.asset_by_checksum(user.id, blake2s_hex(*content));
         existing.has_value() && !existing->trashed()) {
       continue; // same content already indexed elsewhere
     }

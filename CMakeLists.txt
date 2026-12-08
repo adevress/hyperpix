@@ -140,11 +140,20 @@ hyperpix_find_external(libwebp
   HEADER webp/decode.h
   LIBRARIES webp
 )
-hyperpix_find_external(vips
-  PKG_CONFIG vips
-  HEADER vips/vips.h
-  LIBRARIES vips
+# Memory-safe image decoders for JPEG and PNG (the single-file C release).
+hyperpix_find_external(wuffs
+  PKG_CONFIG wuffs
+  HEADER wuffs/wuffs-v0.4.c
+  LIBRARIES wuffs
 )
+# HEVC decoder used by imagekit's own HEIC/HEIF container parser.
+hyperpix_find_external(libde265
+  PKG_CONFIG libde265
+  HEADER libde265/de265.h
+  LIBRARIES de265
+)
+# zlib is unused by hyperpix directly, but the static kiwaii archive needs it
+# for its HTTP compression support, so it stays a link dependency.
 hyperpix_find_external(zlib
   PKG_CONFIG zlib
   CMAKE_PACKAGE ZLIB CMAKE_TARGETS ZLIB::ZLIB
@@ -160,6 +169,9 @@ hyperpix_find_external(openssl
 
 # Embedded dependencies: cxxopts (CLI) and doctest (tests); see external/CMakeLists.txt
 add_subdirectory(external)
+
+# imagekit: the internal image codec toolkit (Wuffs + libwebp + libde265).
+add_subdirectory(imagekit)
 
 ##
 ## Compiler flags
@@ -209,7 +221,6 @@ add_library(hyperpix_core STATIC
   src/metadata.cpp
   src/render.cpp
   src/runtime.cpp
-  src/vips_runtime.cpp
   src/app.cpp
 )
 target_include_directories(hyperpix_core PUBLIC src)
@@ -221,11 +232,10 @@ target_link_libraries(hyperpix_core
     hyperpix_ext::fmt
     hyperpix_ext::rocksdb
     hyperpix_ext::libexif
-    hyperpix_ext::libwebp
-    hyperpix_ext::vips
     hyperpix_ext::openssl
     hyperpix_ext::zlib
     Threads::Threads
+    imagekit
   PRIVATE
     cxxopts::cxxopts
 )
@@ -263,6 +273,12 @@ add_executable(hyperpix src/main.cpp)
 target_link_libraries(hyperpix PRIVATE hyperpix_core)
 target_compile_options(hyperpix PRIVATE ${HYPERPIX_FLAGS})
 target_link_options(hyperpix PRIVATE ${HYPERPIX_LINK_FLAGS})
+# imagekit is a private shared library shipped in the same prefix (lib/); the
+# installed binary must resolve it relative to its own location, not through a
+# build-tree path that disappears after install.
+set_target_properties(hyperpix PROPERTIES
+  INSTALL_RPATH "$ORIGIN/../lib"
+)
 
 ##
 ## Tests

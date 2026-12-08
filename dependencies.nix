@@ -1,10 +1,10 @@
 # Dependency listing for hyperpix (see misc/PACKAGING_GUIDELINES.md).
 #
-# External dependencies (RocksDB, libexif, libwebp, OpenSSL, zlib, fmt,
-# tl-expected) and embedded CMake sources (cxxopts, doctest) are resolved from
-# the nixpkgs collection. Dependencies are provided here ONLY if the selected
-# nixpkgs does not already contain them (currently dojio and kiwaii, which are
-# not packaged in nixpkgs yet).
+# External dependencies (RocksDB, libexif, libwebp, wuffs, libde265, OpenSSL,
+# zlib, fmt, tl-expected) and embedded CMake sources (cxxopts, doctest) are
+# resolved from the nixpkgs collection. Dependencies are provided here ONLY if
+# the selected nixpkgs does not already contain them (currently dojio and
+# kiwaii, which are not packaged in nixpkgs yet).
 #
 # The pinned nixos-25.11 revision below is the default for non-flake consumers
 # (`nix-build . -A hyperpix`); a `nixpkgs` passed in the lambda (flake input or

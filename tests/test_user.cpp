@@ -17,7 +17,7 @@ using hyperpix::User;
 namespace {
 
 void write_demo_jpeg(const std::string& path, std::uint32_t seed) {
-  (void)hyperpix::write_file(path, hyperpix::render_demo_jpeg(24, 24, seed));
+  (void)hyperpix::write_file(path, hyperpix::render_demo_image(24, 24, seed));
 }
 
 /// A media directory and a distinct data directory, both created under base.
@@ -61,7 +61,7 @@ TEST_CASE("user: the media directory is indexed in place; deletion keeps every f
   }
 
   // An upload is written into the account's media directory.
-  const std::string jpeg = hyperpix::render_demo_jpeg(20, 20, 7);
+  const std::string jpeg = hyperpix::render_demo_image(20, 20, 7);
   const auto upload = hyperpix::store_asset_bytes(config, *db, created->id, created->media_dir, created->data_dir,
                                                   "upload.jpg", jpeg);
   REQUIRE(upload.has_value());
@@ -69,7 +69,7 @@ TEST_CASE("user: the media directory is indexed in place; deletion keeps every f
   CHECK(db->stats(created->id).assets == 3);
 
   // Legacy fallback: no account directories means the instance-wide ones.
-  const std::string other_jpeg = hyperpix::render_demo_jpeg(20, 20, 8);
+  const std::string other_jpeg = hyperpix::render_demo_image(20, 20, 8);
   const auto managed = hyperpix::store_asset_bytes(config, *db, created->id, "", "", "managed.jpg", other_jpeg);
   REQUIRE(managed.has_value());
   CHECK(managed->asset.original_path.rfind(config.originals_dir, 0) == 0);

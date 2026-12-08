@@ -42,7 +42,6 @@ Config load_config() {
   config.db_path = config.data_dir + "/db"; // overridden by the mandatory --db option
   config.originals_dir = env_string("HYPERPIX_ORIGINALS_DIR", config.data_dir + "/originals");
   config.thumbs_dir = env_string("HYPERPIX_THUMBS_DIR", config.data_dir + "/thumbs");
-  config.worker_threads = static_cast<std::uint32_t>(env_int("HYPERPIX_WORKER_THREADS", config.worker_threads));
   config.session_ttl_seconds = env_int("HYPERPIX_SESSION_TTL", config.session_ttl_seconds);
   config.max_upload_bytes = static_cast<std::uint64_t>(env_int("HYPERPIX_MAX_UPLOAD", static_cast<std::int64_t>(config.max_upload_bytes)));
   config.trash_retention_days = env_int("HYPERPIX_TRASH_DAYS", config.trash_retention_days);
@@ -54,9 +53,6 @@ Config load_config() {
   config.map_attribution = env_string("HYPERPIX_MAP_ATTRIBUTION", config.map_attribution);
   config.base_url = env_string("HYPERPIX_BASE_URL",
                                fmt::format("http://{}:{}", config.host == "0.0.0.0" ? "localhost" : config.host, config.port));
-  if (config.worker_threads == 0) {
-    config.worker_threads = 1;
-  }
   return config;
 }
 
@@ -66,7 +62,6 @@ void print_config(const Config& config) {
   fmt::print(stderr, "  database:   {}\n", config.db_path);
   fmt::print(stderr, "  originals:  {}\n", config.originals_dir);
   fmt::print(stderr, "  thumbs:     {}\n", config.thumbs_dir);
-  fmt::print(stderr, "  workers:    {}\n", config.worker_threads);
   fmt::print(stderr, "  base url:   {}\n", config.base_url);
   if (config.rescan_interval_seconds > 0) {
     fmt::print(stderr, "  rescan:     every {}s\n", config.rescan_interval_seconds);

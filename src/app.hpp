@@ -1,9 +1,10 @@
 #pragma once
 
-/// HTTP application: copies each kiwaii request out of the reactor arena,
-/// dispatches it to the worker pool, and posts the completed response back to
-/// the event loop. Routes cover the Immich user surface (timeline, upload,
-/// albums, favorites/archive/trash, sharing, search/explore, admin, API).
+/// HTTP application: copies each kiwaii request out of the reactor arena, routes
+/// it inline on the event loop (single-threaded), and posts the finished
+/// response back through the wakeup pipe. Routes cover the Immich user surface
+/// (timeline, upload, albums, favorites/archive/trash, sharing,
+/// search/explore, admin, API).
 
 #include <atomic>
 #include <cstdint>

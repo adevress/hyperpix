@@ -54,7 +54,9 @@ def parse_wall_time(text: str) -> datetime | None:
         return None
 
 
-def parse_gps_time(text: str) -> datetime | None:
+def parse_gps_time(text: str | None) -> datetime | None:
+    if text is None:
+        return None
     try:
         return datetime.strptime(text.replace("Z", ""), "%Y:%m:%d %H:%M:%S.%f")
     except (TypeError, ValueError):

@@ -1,9 +1,10 @@
 #pragma once
 
-/// Image inspection and thumbnail/preview generation (libvips + libexif).
-/// Supported inputs: JPEG, JXL, HEIC/HEIF, PNG and WebP; anything else is
-/// stored as-is without derivatives. This code is CPU bound and is always
-/// called from a worker thread.
+/// Image inspection and thumbnail/preview generation, backed by the internal
+/// imagekit library (Wuffs + libwebp + libde265; no libvips).
+///
+/// Supported inputs: JPEG, PNG, WebP and HEIC/HEIF; anything else is stored
+/// as-is without derivatives. This code is CPU bound and single-threaded.
 
 #include <cstdint>
 #include <string>
@@ -21,13 +22,16 @@ struct ImageInfo {
 
 struct DerivedImages {
   ImageInfo info;
-  std::string thumbnail_jpeg;
-  std::string preview_jpeg;
+  std::string thumbnail_webp;
+  std::string preview_webp;
+
+  [[nodiscard]] bool ok() const { return !thumbnail_webp.empty() && !preview_webp.empty(); }
 };
 
-/// Decodes an image, extracts its dimensions and renders a 400px thumbnail
-/// and a 1600px preview as JPEG. Unsupported formats return empty payloads and
-/// a zero dimension (the asset is still stored and downloadable).
+/// Decodes the picture, extracts its (orientation-corrected) dimensions and
+/// renders a 400 px thumbnail and a 1600 px preview as lossy WebP. Unsupported
+/// formats return empty payloads and a zero dimension (the asset is still
+/// stored and downloadable).
 [[nodiscard]] DerivedImages derive_images(std::string_view bytes, std::string_view mime_type);
 
 /// Reads the common EXIF fields (camera, exposure, capture time, GPS). `mime_type`
@@ -35,7 +39,8 @@ struct DerivedImages {
 /// empty structure when the payload carries no EXIF block.
 [[nodiscard]] Exif read_exif(std::string_view bytes, std::string_view mime_type = {});
 
-/// Renders a deterministic synthetic JPEG used to seed the demo library.
-[[nodiscard]] std::string render_demo_jpeg(std::uint32_t width, std::uint32_t height, std::uint32_t seed);
+/// Renders a deterministic synthetic picture encoded as WebP, used to seed the
+/// demo library.
+[[nodiscard]] std::string render_demo_image(std::uint32_t width, std::uint32_t height, std::uint32_t seed);
 
 } // namespace hyperpix

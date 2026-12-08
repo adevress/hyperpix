@@ -112,10 +112,13 @@ TEST_CASE("metadata: the Android JPEG matches the exiftool reference") {
 }
 
 TEST_CASE("metadata: a JPEG without EXIF still reports its dimensions") {
-  const std::string jpeg = hyperpix::render_demo_jpeg(96, 48, 7);
-  const hyperpix::PhotoMetadata metadata = hyperpix::extract_metadata(jpeg);
-  CHECK(metadata.width == 96);
-  CHECK(metadata.height == 48);
+  // test_android.jpg with its APP1 segments stripped: the SOF0 walker must
+  // still recover the dimensions while every EXIF field stays neutral.
+  const auto jpeg = hyperpix::read_file(reference_picture("fixtures/no_exif.jpg"));
+  REQUIRE(jpeg.has_value());
+  const hyperpix::PhotoMetadata metadata = hyperpix::extract_metadata(*jpeg);
+  CHECK(metadata.width == 4000);
+  CHECK(metadata.height == 3000);
   CHECK_FALSE(metadata.has_created());
   CHECK(metadata.model.empty());
   CHECK_FALSE(metadata.gps.valid);
@@ -179,7 +182,7 @@ TEST_CASE("metadata: the dojio async reader returns the same metadata") {
 
   auto engine = dojio::RingEngine::create(dojio::RingEngineOptions{.entries = 256});
   REQUIRE(engine.has_value());
-  hyperpix::Runtime runtime{**engine, 1};
+  hyperpix::Runtime runtime{**engine};
   REQUIRE(runtime.start());
   runtime.arm();
 
@@ -209,7 +212,7 @@ TEST_CASE("metadata: the dojio async reader returns the same metadata") {
 TEST_CASE("metadata: the dojio async reader reports a missing file") {
   auto engine = dojio::RingEngine::create(dojio::RingEngineOptions{.entries = 256});
   REQUIRE(engine.has_value());
-  hyperpix::Runtime runtime{**engine, 1};
+  hyperpix::Runtime runtime{**engine};
   REQUIRE(runtime.start());
   runtime.arm();
 
