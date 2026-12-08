@@ -90,14 +90,14 @@ std::string random_uuid() {
                      hex.substr(20, 12));
 }
 
-std::string blake2s_hex(std::string_view data) {
+std::string sha256_hex(std::string_view data) {
   std::array<std::uint8_t, EVP_MAX_MD_SIZE> digest{};
   unsigned int length = 0; // C API boundary: EVP_DigestFinal_ex writes an unsigned int
   EVP_MD_CTX* ctx = EVP_MD_CTX_new();
   if (ctx == nullptr) {
     return {};
   }
-  EVP_DigestInit_ex(ctx, EVP_blake2s256(), nullptr);
+  EVP_DigestInit_ex(ctx, EVP_sha256(), nullptr);
   EVP_DigestUpdate(ctx, data.data(), data.size());
   EVP_DigestFinal_ex(ctx, reinterpret_cast<unsigned char*>(digest.data()), &length); // C API boundary
   EVP_MD_CTX_free(ctx);

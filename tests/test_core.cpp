@@ -21,7 +21,7 @@ using hyperpix::mime_type_for;
 using hyperpix::parse_cookies;
 using hyperpix::parse_form;
 using hyperpix::random_uuid;
-using hyperpix::blake2s_hex;
+using hyperpix::sha256_hex;
 using hyperpix::verify_password;
 
 namespace {
@@ -117,7 +117,7 @@ TEST_CASE("malformed password hashes are rejected without throwing") {
 }
 
 TEST_CASE("checksums and identifiers are stable") {
-  CHECK(blake2s_hex("abc") == "508c5e8c327c14e2e1a72ba34eeb452f37458b209ed63a294d999b4c86675982");
+  CHECK(sha256_hex("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
   const std::string id = random_uuid();
   CHECK(id.size() == 36);
   CHECK(id[8] == '-');
@@ -131,7 +131,7 @@ TEST_CASE("asset records survive an encode/decode round-trip") {
   asset.original_name = "test.jpg";
   asset.original_path = "/tmp/test.jpg";
   asset.mime_type = "image/jpeg";
-  asset.checksum = blake2s_hex("payload");
+  asset.checksum = sha256_hex("payload");
   asset.file_size = 1234;
   asset.width = 640;
   asset.height = 480;

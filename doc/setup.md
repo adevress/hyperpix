@@ -129,7 +129,7 @@ The listen host and port are **not** environment variables: they are the
 While the server runs, every account's `media_dir` is re-scanned for files added
 or changed outside Hyperpix (an external copy, rsync, a camera import, ...).
 New pictures and videos are indexed exactly like at account creation
-(recursively, media extensions only) and become
+(recursively, media extensions only, de-duplicated by checksum) and become
 visible without a restart. A file already in the library is skipped without
 being read when its size and modification time still match the stored tuple;
 when the tuple changed it is re-indexed in place (same asset id). The same

@@ -312,19 +312,17 @@ MediaResolution pick_media(const Asset& asset, std::string_view variant, bool do
   resolution.status = 200;
   resolution.mime = asset.mime_type;
   if (variant == "thumbnail") {
-    resolution.path = asset.thumbnail_path.empty() ? asset.original_path : asset.thumbnail_path;
-    if (resolution.path == asset.thumbnail_path) {
+    resolution.path = !asset.thumbnail_path.empty()
+                          ? asset.thumbnail_path
+                          : (asset.preview_path.empty() ? asset.original_path : asset.preview_path);
+    if (resolution.path == asset.thumbnail_path || resolution.path == asset.preview_path) {
       resolution.mime = "image/jpeg";
     }
   } else if (variant == "preview") {
     resolution.path = asset.preview_path.empty() ? asset.original_path : asset.preview_path;
     if (resolution.path == asset.preview_path) {
       resolution.mime = "image/jpeg";
-      // The scan only reserves the cache path: the preview is rendered now.
-      resolution.needs_preview = true;
     }
-    resolution.source_path = asset.original_path;
-    resolution.source_mime = asset.mime_type;
   } else {
     resolution.path = asset.original_path;
   }
@@ -497,49 +495,13 @@ void App::handle(const kiwaii::http::Request& request, kiwaii::http::RequestResp
   // open/fstat/pread the picture on the event loop and complete the response.
   if (request.method == kiwaii::http::Method::Get && is_media_path(copy.path)) {
     runtime_->submit([this, request = std::move(copy), respond = std::move(respond)]() mutable {
-      MediaResolution resolution = resolve_media_request(db_, request);
+      const MediaResolution resolution = resolve_media_request(db_, request);
       if (!resolution.ok) {
         HttpResponse response = resolution.status == 401 ? HttpResponse::text(401, "unauthorized\n")
                                                          : HttpResponse::text(404, "not found\n");
         runtime_->post([respond = std::move(respond), response = std::move(response)]() mutable {
           complete_response(std::move(respond), std::move(response));
         });
-        return;
-      }
-      if (resolution.needs_preview) {
-        std::error_code ignored;
-        if (std::filesystem::exists(resolution.path, ignored)) {
-          resolution.needs_preview = false; // already cached on a previous request
-        }
-      }
-      if (resolution.needs_preview) {
-        // Lazy preview: read the original asynchronously, render the large JPEG
-        // on a worker, cache it next to the thumbnail, then serve the bytes.
-        runtime_->read_file_async(
-            resolution.source_path,
-            [this, respond = std::move(respond), resolution](Result<std::string> data) mutable {
-              if (!data.has_value()) {
-                runtime_->post([respond = std::move(respond)]() mutable {
-                  complete_response(std::move(respond), HttpResponse::text(404, "file not found\n"));
-                });
-                return;
-              }
-              runtime_->submit([this, respond = std::move(respond), resolution,
-                                bytes = std::move(*data)]() mutable {
-                std::string preview = derive_preview(bytes, resolution.source_mime);
-                if (!preview.empty()) {
-                  (void)write_file(resolution.path, preview);
-                }
-                runtime_->post([respond = std::move(respond), resolution,
-                                preview = std::move(preview)]() mutable {
-                  HttpResponse response =
-                      preview.empty()
-                          ? HttpResponse::text(404, "preview unavailable\n")
-                          : HttpResponse::bytes(200, std::move(preview), resolution.mime, resolution.disposition);
-                  complete_response(std::move(respond), std::move(response));
-                });
-              });
-            });
         return;
       }
       runtime_->read_file_async(
@@ -631,14 +593,14 @@ void App::seed_demo() {
     if (!write_file(original, jpeg).has_value()) {
       continue;
     }
-    const DerivedThumbnail derived = derive_thumbnail(jpeg, "image/jpeg");
+    const DerivedImages derived = derive_images(jpeg, "image/jpeg");
     Asset asset;
     asset.id = id;
     asset.owner_id = admin.id;
     asset.original_name = fmt::format("IMG_{:04}.jpg", 1000 + i);
     asset.original_path = original;
     asset.mime_type = "image/jpeg";
-    asset.checksum = blake2s_hex(jpeg);
+    asset.checksum = sha256_hex(jpeg);
     asset.file_size = jpeg.size();
     asset.width = derived.info.width;
     asset.height = derived.info.height;
@@ -660,7 +622,9 @@ void App::seed_demo() {
     asset.exif.exposure_time = i % 2 == 0 ? "1/500" : "1/125";
     if (!derived.thumbnail_jpeg.empty()) {
       asset.thumbnail_path = fmt::format("{}/{}_thumb.jpg", data_root, id);
+      asset.preview_path = fmt::format("{}/{}_preview.jpg", data_root, id);
       (void)write_file(asset.thumbnail_path, derived.thumbnail_jpeg);
+      (void)write_file(asset.preview_path, derived.preview_jpeg);
     }
     if (i < 4) {
       asset.set_flag(k_asset_favorite, true);
@@ -679,10 +643,12 @@ void App::seed_demo() {
     asset.original_path = fmt::format("{}/{}.jpg", media_dir, asset.id);
     (void)write_file(asset.original_path, render_demo_jpeg(1200, 800, 100 + i));
     asset.thumbnail_path = fmt::format("{}/{}_thumb.jpg", data_root, asset.id);
+    asset.preview_path = fmt::format("{}/{}_preview.jpg", data_root, asset.id);
     const std::string jpeg = render_demo_jpeg(1200, 800, 100 + i);
-    const DerivedThumbnail derived = derive_thumbnail(jpeg, "image/jpeg");
+    const DerivedImages derived = derive_images(jpeg, "image/jpeg");
     (void)write_file(asset.thumbnail_path, derived.thumbnail_jpeg);
-    asset.checksum = blake2s_hex(jpeg);
+    (void)write_file(asset.preview_path, derived.preview_jpeg);
+    asset.checksum = sha256_hex(jpeg);
     asset.taken_at = now - static_cast<std::int64_t>(1 + i % 2) * 365 * 86'400'000;
     asset.original_name = fmt::format("MEMORY_{:02}.jpg", i);
     if (db_.put_asset(asset).has_value()) {

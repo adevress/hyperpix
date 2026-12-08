@@ -13,10 +13,9 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-25.11";
-    # dojio main: MPMC queue + AtomicSharedValue (merge #20), the API hyperpix
-    # scans on.
+    # dojio 0.5.0 release commit (same revision used by kiwaii's packaging branch)
     dojio = {
-      url = "github:radiostreams/dojio/909f620c338c23d4b220e9f6ffa123201a4a9eb0";
+      url = "github:radiostreams/dojio/c8e001377dca83b2cd88a8bb42709b5e334f1bae";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # kiwaii "packaging" branch

@@ -74,7 +74,7 @@ TEST_CASE("user: the media directory is indexed in place; deletion keeps every f
   REQUIRE(managed.has_value());
   CHECK(managed->asset.original_path.rfind(config.originals_dir, 0) == 0);
 
-  const auto again = hyperpix::test::scan_blocking(config, *db, *created);
+  const auto again = hyperpix::import_directory(config, *db, *created, dirs.media);
   REQUIRE(again.has_value());
   CHECK(again->added == 0); // already indexed
   CHECK(again->updated == 0);
@@ -139,7 +139,7 @@ TEST_CASE("user: scan re-indexes changed pictures and skips unchanged ones") {
   CHECK(db->stats(created->id).assets == 2);
 
   // Every already-indexed picture keeps its tuple: nothing is read again.
-  const auto unchanged = hyperpix::test::scan_blocking(config, *db, *created);
+  const auto unchanged = hyperpix::sync_library(config, *db, *created);
   REQUIRE(unchanged.has_value());
   CHECK(unchanged->added == 0);
   CHECK(unchanged->updated == 0);
@@ -161,7 +161,7 @@ TEST_CASE("user: scan re-indexes changed pictures and skips unchanged ones") {
   write_demo_jpeg(dirs.media + "/a.jpg", 33);
   std::filesystem::last_write_time(dirs.media + "/a.jpg",
                                    std::filesystem::file_time_type::clock::now() + std::chrono::seconds{5});
-  const auto changed = hyperpix::test::scan_blocking(config, *db, *created);
+  const auto changed = hyperpix::sync_library(config, *db, *created);
   REQUIRE(changed.has_value());
   CHECK(changed->added == 0);
   CHECK(changed->updated == 1);
@@ -174,7 +174,7 @@ TEST_CASE("user: scan re-indexes changed pictures and skips unchanged ones") {
 
   // A picture dropped into the folder outside Hyperpix is picked up as new.
   write_demo_jpeg(dirs.media + "/c.jpg", 34);
-  const auto extended = hyperpix::test::scan_blocking(config, *db, *created);
+  const auto extended = hyperpix::sync_library(config, *db, *created);
   REQUIRE(extended.has_value());
   CHECK(extended->added == 1);
   CHECK(extended->updated == 0);
@@ -203,7 +203,7 @@ TEST_CASE("user: the media and data directories can be changed with modify") {
   CHECK(moved->data_dir == first.data);
   CHECK(moved->name == "dave@test.local");
   CHECK(db->stats(created->id).assets == 3); // the second folder is indexed on top of the first
-  CHECK(hyperpix::test::scan_blocking(config, *db, *moved)->added == 0);
+  CHECK(hyperpix::sync_library(config, *db, *moved)->added == 0);
 
   // Moving the data directory is persisted without re-indexing.
   const auto relocated = hyperpix::modify_user(config, *db, "dave@test.local", second.media, second.data);

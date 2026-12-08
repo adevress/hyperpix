@@ -33,11 +33,10 @@
 let
   inherit (pkgs) lib;
 
-  # Upstream dojio main: MPMC queue + AtomicSharedValue (merge #20), the API
-  # hyperpix scans on.
+  # Upstream dojio 0.5.0 release commit (same revision pinned by kiwaii).
   dojio_src = builtins.fetchTarball {
-    url = "https://github.com/radiostreams/dojio/archive/909f620c338c23d4b220e9f6ffa123201a4a9eb0.tar.gz";
-    sha256 = "0nd0ji884rdlr0qhv0q9bjikzwzivxi641y54hd8iwwsc8na11ka";
+    url = "https://github.com/radiostreams/dojio/archive/c8e001377dca83b2cd88a8bb42709b5e334f1bae.tar.gz";
+    sha256 = "sha256-WUnp+9T3v/7xq9k3sQbkFIS4hqaOojzCR3HRBbktksc=";
   };
 
   # Upstream kiwaii "packaging" branch commit (same revision locked in flake.lock).

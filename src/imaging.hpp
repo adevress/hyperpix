@@ -19,21 +19,16 @@ struct ImageInfo {
   AssetKind kind = AssetKind::Other;
 };
 
-struct DerivedThumbnail {
+struct DerivedImages {
   ImageInfo info;
   std::string thumbnail_jpeg;
+  std::string preview_jpeg;
 };
 
-/// Decodes an image, extracts its dimensions and renders the small 400px
-/// thumbnail JPEG that the scan pre-generates. Unsupported formats return an
-/// empty payload and a zero dimension (the asset is still stored and
-/// downloadable).
-[[nodiscard]] DerivedThumbnail derive_thumbnail(std::string_view bytes, std::string_view mime_type);
-
-/// Renders the large 1600px preview JPEG. Previews are **not** generated during
-/// a scan: this is called lazily the first time a preview is requested, then the
-/// result is cached on disk. Returns an empty string for unsupported formats.
-[[nodiscard]] std::string derive_preview(std::string_view bytes, std::string_view mime_type);
+/// Decodes an image, extracts its dimensions and renders a 400px thumbnail
+/// and a 1600px preview as JPEG. Unsupported formats return empty payloads and
+/// a zero dimension (the asset is still stored and downloadable).
+[[nodiscard]] DerivedImages derive_images(std::string_view bytes, std::string_view mime_type);
 
 /// Reads the common EXIF fields (camera, exposure, capture time, GPS). `mime_type`
 /// is only a hint: the container is detected from the payload itself. Returns an

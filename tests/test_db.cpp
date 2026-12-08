@@ -189,7 +189,7 @@ TEST_CASE("db: shared links and duplicate detection") {
   db->delete_share(share.id);
   CHECK_FALSE(db->share_by_key(share.key).has_value());
 
-  const std::string checksum = hyperpix::blake2s_hex("same-bytes");
+  const std::string checksum = hyperpix::sha256_hex("same-bytes");
   auto first = hyperpix::test::make_asset(config, *db, user.id, "x.jpg", 1'700'000'000'000);
   first.checksum = checksum;
   REQUIRE(db->put_asset(first, first).has_value());

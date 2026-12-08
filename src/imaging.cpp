@@ -146,15 +146,10 @@ void hsv_to_rgb(double h, double s, double v, std::uint8_t* rgb) {
   rgb[2] = static_cast<std::uint8_t>((b + m) * 255.0);
 }
 
-/// Result of the cheap libvips header probe: the geometry and kind, plus
-/// whether the payload is a decodable image (so a derivative can be rendered).
-struct ImageProbe {
-  ImageInfo info;
-  bool renderable = false;
-};
+} // namespace
 
-ImageProbe probe_image(std::string_view bytes, std::string_view mime_type) {
-  ImageProbe result;
+DerivedImages derive_images(std::string_view bytes, std::string_view mime_type) {
+  DerivedImages result;
   const std::string mime = to_lower(mime_type);
   if (starts_with(mime, "video/")) {
     result.info.kind = AssetKind::Video;
@@ -181,33 +176,14 @@ ImageProbe probe_image(std::string_view bytes, std::string_view mime_type) {
 
   result.info.width = swap ? height : width;
   result.info.height = swap ? width : height;
-  result.info.kind = AssetKind::Image;
-  result.renderable = true;
-  return result;
-}
-
-} // namespace
-
-DerivedThumbnail derive_thumbnail(std::string_view bytes, std::string_view mime_type) {
-  DerivedThumbnail result;
-  const ImageProbe probe = probe_image(bytes, mime_type);
-  result.info = probe.info;
-  if (!probe.renderable) {
+  result.thumbnail_jpeg = render_thumbnail(bytes, 400, 82);
+  result.preview_jpeg = render_thumbnail(bytes, 1600, 88);
+  if (result.thumbnail_jpeg.empty() && result.preview_jpeg.empty()) {
+    result.info = {};
     return result;
   }
-  result.thumbnail_jpeg = render_thumbnail(bytes, 400, 82);
-  if (result.thumbnail_jpeg.empty()) {
-    result.info = {}; // no usable derivative: keep the asset as-is
-  }
+  result.info.kind = AssetKind::Image;
   return result;
-}
-
-std::string derive_preview(std::string_view bytes, std::string_view mime_type) {
-  const ImageProbe probe = probe_image(bytes, mime_type);
-  if (!probe.renderable) {
-    return {};
-  }
-  return render_thumbnail(bytes, 1600, 88);
 }
 
 Exif read_exif(std::string_view bytes, std::string_view mime_type) {

@@ -111,7 +111,7 @@ Result<std::string> read_file_dojio(const std::string& path) {
   if (engine == nullptr) {
     return tl::unexpected(std::string{"io_uring unavailable"});
   }
-  dojio::SharedValue<IoState> state = dojio::SharedValue<IoState>::make_with_allocator(std::pmr::new_delete_resource());
+  dojio::SharedValue<IoState> state = dojio::SharedValue<IoState>::make(std::pmr::new_delete_resource());
   engine->submit(dojio::open_at(path, O_RDONLY | O_CLOEXEC),
                  [state, path](dojio::RingEngine& ring, dojio::Result<dojio::OpenAtResult> opened) {
                    if (!opened.has_value()) {
@@ -147,7 +147,7 @@ VoidResult write_file_dojio(const std::string& path, std::string_view data) {
     return tl::unexpected(std::string{"io_uring unavailable"});
   }
   auto payload = std::make_shared<const std::string>(data);
-  dojio::SharedValue<IoState> state = dojio::SharedValue<IoState>::make_with_allocator(std::pmr::new_delete_resource());
+  dojio::SharedValue<IoState> state = dojio::SharedValue<IoState>::make(std::pmr::new_delete_resource());
   engine->submit(dojio::open_at(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644),
                  [state, path, payload](dojio::RingEngine& ring, dojio::Result<dojio::OpenAtResult> opened) {
                    if (!opened.has_value()) {
@@ -186,7 +186,7 @@ VoidResult create_directories_dojio(const std::string& path) {
   if (engine == nullptr) {
     return tl::unexpected(std::string{"io_uring unavailable"});
   }
-  dojio::SharedValue<MkdirState> state = dojio::SharedValue<MkdirState>::make_with_allocator(std::pmr::new_delete_resource());
+  dojio::SharedValue<MkdirState> state = dojio::SharedValue<MkdirState>::make(std::pmr::new_delete_resource());
   dojio::mkdir_recursive(*engine, path, 0755,
                          [state, path](dojio::RingEngine&, dojio::Result<void> result) {
                            if (!result.has_value()) {
@@ -218,7 +218,7 @@ Result<std::vector<std::string>> list_directory_recursive_dojio(const std::strin
   if (engine == nullptr) {
     return tl::unexpected(std::string{"io_uring unavailable"});
   }
-  dojio::SharedValue<ScanState> state = dojio::SharedValue<ScanState>::make_with_allocator(std::pmr::new_delete_resource());
+  dojio::SharedValue<ScanState> state = dojio::SharedValue<ScanState>::make(std::pmr::new_delete_resource());
   dojio::ListRecursiveOptions options;
   options.readdir.bulk_size = 64;
   options.follow_symlinks = false; // do not recurse through links (cycle safety)
@@ -259,7 +259,7 @@ Result<FileStat> stat_file_dojio(const std::string& path) {
   if (engine == nullptr) {
     return tl::unexpected(std::string{"io_uring unavailable"});
   }
-  dojio::SharedValue<StatState> state = dojio::SharedValue<StatState>::make_with_allocator(std::pmr::new_delete_resource());
+  dojio::SharedValue<StatState> state = dojio::SharedValue<StatState>::make(std::pmr::new_delete_resource());
   engine->submit(dojio::open_at(path, O_RDONLY | O_CLOEXEC),
                  [state, path](dojio::RingEngine& ring, dojio::Result<dojio::OpenAtResult> opened) {
                    if (!opened.has_value()) {

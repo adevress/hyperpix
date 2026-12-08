@@ -27,11 +27,6 @@ struct MediaResolution {
   std::string path;
   std::string mime;
   std::string disposition;
-  /// The requested preview is not cached yet: `path` is the cache target, and
-  /// the picture must be rendered from `source_path` before it is served.
-  bool needs_preview = false;
-  std::string source_path;
-  std::string source_mime;
 };
 
 class App {
