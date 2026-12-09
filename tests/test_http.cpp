@@ -219,7 +219,7 @@ TEST_CASE("http: uploads are written into the user's collection folder") {
   CHECK(asset->original_name == "holiday.webp");
 }
 
-TEST_CASE("http: first login uses the welcome page to set a password") {
+TEST_CASE("http: an account without a password cannot log in until one is set") {
   hyperpix::test::TempDir dir;
   const auto config = hyperpix::test::config_for(dir);
   auto db = hyperpix::test::open_db(config);
@@ -229,32 +229,97 @@ TEST_CASE("http: first login uses the welcome page to set a password") {
   std::filesystem::create_directories(data);
   const auto created = hyperpix::create_user(config, *db, "new@test.local", media, data, false);
   REQUIRE(created.has_value());
+  CHECK(created->password_pending());
   App app(config, *db);
 
-  // Any password on the login form routes a pending account to the welcome page.
-  const auto login = dispatch_route(app, hyperpix::test::make_request("POST", "/auth/login", "email=new%40test.local&password=whatever"));
-  CHECK(login.status == 303);
-  CHECK(hyperpix::test::header_of(login, "location").value_or("").rfind("/auth/welcome", 0) == 0);
+  // No password is set: the login form is rejected and nothing redirects to a
+  // first-login setup page.
+  const auto login =
+      dispatch_route(app, hyperpix::test::make_request("POST", "/auth/login", "email=new%40test.local&password=whatever"));
+  CHECK(login.status == 401);
+  CHECK(login.body.find("Incorrect email or password") != std::string::npos);
+  CHECK_FALSE(hyperpix::test::header_of(login, "location").has_value());
 
-  const auto page = dispatch_route(app, hyperpix::test::make_request("GET", "/auth/welcome?email=new%40test.local"));
-  REQUIRE(page.status == 200);
-  CHECK(page.body.find("Welcome") != std::string::npos);
-  CHECK(page.body.find("action=\"/auth/welcome\"") != std::string::npos);
+  // The former welcome route no longer exists.
+  const auto welcome =
+      dispatch_route(app, hyperpix::test::make_request("GET", "/auth/welcome?email=new%40test.local"));
+  CHECK(welcome.status == 303);
+  CHECK(hyperpix::test::header_of(welcome, "location").value_or("").rfind("/auth/login", 0) == 0);
 
-  // Mismatched confirmation is rejected.
-  CHECK(dispatch_route(app, hyperpix::test::make_request("POST", "/auth/welcome", "email=new%40test.local&password=abcdef&confirm=abcdeg")).status == 400);
+  // The same is true for the JSON API.
+  const auto api = dispatch_route(app, hyperpix::test::make_request(
+                                            "POST", "/api/auth/login", R"({"email":"new@test.local","password":"whatever"})"));
+  CHECK(api.status == 401);
 
-  // Choosing the password signs the user in and clears the pending flag.
-  const auto done = dispatch_route(app, hyperpix::test::make_request("POST", "/auth/welcome", "email=new%40test.local&password=abcdef&confirm=abcdef"));
-  CHECK(done.status == 303);
-  CHECK(hyperpix::test::header_of(done, "location").value_or("") == "/photos");
-  CHECK(hyperpix::test::header_of(done, "set-cookie").has_value());
+  // An operator defines the password: the account can now log in.
+  REQUIRE(hyperpix::set_user_password(*db, "new@test.local", "abcdef").has_value());
   CHECK_FALSE(db->user_by_email("new@test.local")->password_pending());
-
-  // The new password now works through the normal login.
-  const auto relogin = dispatch_route(app, hyperpix::test::make_request("POST", "/auth/login", "email=new%40test.local&password=abcdef"));
+  const auto relogin =
+      dispatch_route(app, hyperpix::test::make_request("POST", "/auth/login", "email=new%40test.local&password=abcdef"));
   CHECK(relogin.status == 303);
   CHECK(hyperpix::test::header_of(relogin, "location").value_or("") == "/photos");
+  CHECK(hyperpix::test::header_of(relogin, "set-cookie").has_value());
+}
+
+TEST_CASE("http: changing the password switches the working credential") {
+  hyperpix::test::TempDir dir;
+  const auto config = hyperpix::test::config_for(dir);
+  auto db = hyperpix::test::open_db(config);
+  (void)hyperpix::test::make_user(*db, "rotate@test.local", false, "old-secret");
+  App app(config, *db);
+
+  // The initial credential signs in.
+  CHECK(dispatch_route(app, hyperpix::test::make_request(
+                                  "POST", "/auth/login", "email=rotate%40test.local&password=old-secret"))
+            .status == 303);
+
+  // After the change the old password is rejected and the new one accepted.
+  REQUIRE(hyperpix::set_user_password(*db, "rotate@test.local", "new-secret").has_value());
+  CHECK(dispatch_route(app, hyperpix::test::make_request(
+                                  "POST", "/auth/login", "email=rotate%40test.local&password=old-secret"))
+            .status == 401);
+  const auto login = dispatch_route(app, hyperpix::test::make_request(
+                                               "POST", "/auth/login", "email=rotate%40test.local&password=new-secret"));
+  CHECK(login.status == 303);
+  CHECK(hyperpix::test::header_of(login, "location").value_or("") == "/photos");
+  CHECK(hyperpix::test::header_of(login, "set-cookie").has_value());
+
+  // The JSON API agrees: the rotated credential is the only one accepted.
+  CHECK(dispatch_route(app, hyperpix::test::make_request(
+                                  "POST", "/api/auth/login", "email=rotate%40test.local&password=old-secret"))
+            .status == 401);
+  CHECK(dispatch_route(app, hyperpix::test::make_request(
+                                  "POST", "/api/auth/login", "email=rotate%40test.local&password=new-secret"))
+            .status == 200);
+}
+
+TEST_CASE("http: the settings page changes the account password") {
+  hyperpix::test::TempDir dir;
+  const auto config = hyperpix::test::config_for(dir);
+  auto db = hyperpix::test::open_db(config);
+  const auto user = hyperpix::test::make_user(*db, "settings@test.local", false, "initial1");
+  App app(config, *db);
+  const auto token = hyperpix::test::make_session(*db, user.id);
+
+  // Submitting a new password rotates the credential.
+  const auto saved = dispatch_route(app, hyperpix::test::make_request(
+                                               "POST", "/settings", "name=settings%40test.local&password=updated1", token));
+  CHECK(saved.status == 303);
+  CHECK(hyperpix::test::header_of(saved, "location").value_or("") == "/settings");
+  CHECK(dispatch_route(app, hyperpix::test::make_request(
+                                  "POST", "/auth/login", "email=settings%40test.local&password=initial1"))
+            .status == 401);
+  CHECK(dispatch_route(app, hyperpix::test::make_request(
+                                  "POST", "/auth/login", "email=settings%40test.local&password=updated1"))
+            .status == 303);
+
+  // An empty password field keeps the current password.
+  CHECK(dispatch_route(app, hyperpix::test::make_request(
+                                  "POST", "/settings", "name=settings%40test.local&password=", token))
+            .status == 303);
+  CHECK(dispatch_route(app, hyperpix::test::make_request(
+                                  "POST", "/auth/login", "email=settings%40test.local&password=updated1"))
+            .status == 303);
 }
 
 TEST_CASE("http: map markers and manual location editing") {

@@ -140,6 +140,13 @@ def main():
         env=env, capture_output=True, text=True)
     check(created.returncode == 0, f"admin CLI: {created.stderr.strip() or created.stdout.strip()}")
 
+    # accounts start without a password: define the administrator's one
+    passwd = subprocess.run(
+        [BINARY, "user", "passwd", "--db", os.path.join(data, "db"),
+         "--email", "admin@hyperpix.local", "--password", "admin123"],
+        env=env, capture_output=True, text=True)
+    check(passwd.returncode == 0, f"user passwd CLI: {passwd.stderr.strip() or passwd.stdout.strip()}")
+
     wd_port = free_port()
     gecko = subprocess.Popen([geckodriver, "--port", str(wd_port)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     os.environ.setdefault("MOZ_HEADLESS", "1")
@@ -154,14 +161,6 @@ def main():
     try:
         # wait for both servers
         wait_until(lambda: urllib.request.urlopen(base + "/api/health", timeout=3).status == 200, "hyperpix ready")
-
-        # the new administrator chooses a password on the welcome page
-        welcome = urllib.parse.urlencode(
-            {"email": "admin@hyperpix.local", "password": "admin123", "confirm": "admin123"}).encode()
-        urllib.request.urlopen(
-            urllib.request.Request(base + "/auth/welcome", data=welcome,
-                                   headers={"Content-Type": "application/x-www-form-urlencoded"}),
-            timeout=5).read()
 
         wait_until(lambda: wd.call("GET", "/status")["value"]["ready"], "geckodriver ready")
         wd.start(firefox)

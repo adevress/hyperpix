@@ -63,7 +63,8 @@ environment variable).
 ./build-agent/hyperpix --db /var/lib/hyperpix/db user add --email alice@example.com --mediadir /srv/pics --datadir /srv/hyperpix-data/alice
 ./build-agent/hyperpix --db /var/lib/hyperpix/db user add --email admin@example.com --mediadir /srv/pics --datadir /srv/hyperpix-data/admin --admin
 ./build-agent/hyperpix --db /var/lib/hyperpix/db user modify --email alice@example.com --mediadir /srv/new-pics --datadir /srv/hyperpix-data/alice
-./build-agent/hyperpix --db /var/lib/hyperpix/db user reset  --email alice@example.com   # welcome page again
+./build-agent/hyperpix --db /var/lib/hyperpix/db user passwd --email alice@example.com   # set or change the password
+./build-agent/hyperpix --db /var/lib/hyperpix/db user reset  --email alice@example.com   # remove the password (lock the account)
 ./build-agent/hyperpix --db /var/lib/hyperpix/db user scan   --email alice@example.com   # re-index changed photos
 ./build-agent/hyperpix --db /var/lib/hyperpix/db user list
 ./build-agent/hyperpix --db /var/lib/hyperpix/db user delete --email alice@example.com
@@ -87,11 +88,13 @@ bootstrap administrator. Add the first administrator explicitly with
 ```
 
 Without `--admin` the account is a regular user and cannot reach the `/admin`
-console. Every account starts with a pending password and chooses one on the
-welcome page at first login (an operator can re-arm this with `user reset`).
-Login is throttled (8 failed attempts per account per 15 minutes → `429`), and
-unknown emails still run a dummy PBKDF2 so the response time does not reveal
-whether an account exists.
+console. Every account starts with **no password** and cannot log in until an
+operator defines one with `user passwd` (which both sets and changes the
+password of an existing account). `user reset` removes the password again,
+locking the account until a new one is set. Login is throttled (8 failed
+attempts per account per 15 minutes → `429`), and unknown or password-less
+accounts still run a dummy PBKDF2 so the response time does not reveal whether
+an account exists.
 
 ### Deleting a user never deletes photos
 

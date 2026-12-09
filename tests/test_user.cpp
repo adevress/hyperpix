@@ -214,7 +214,127 @@ TEST_CASE("user: the media and data directories can be changed with modify") {
   CHECK_FALSE(hyperpix::modify_user(config, *db, "ghost@test.local", second.media, second.data).has_value());
 }
 
-TEST_CASE("user: reset clears the password and re-arms first-login setup") {
+TEST_CASE("user: passwd sets and changes the password of an existing account") {
+  hyperpix::test::TempDir dir;
+  const auto config = hyperpix::test::config_for(dir);
+  auto db = hyperpix::test::open_db(config);
+  const Dirs dirs = make_dirs(dir.path, "paula");
+  const auto created = hyperpix::create_user(config, *db, "paula@test.local", dirs.media, dirs.data, false);
+  REQUIRE(created.has_value());
+  CHECK(created->password_pending());
+  CHECK(created->password_hash.empty());
+
+  // No password can be verified before one is set.
+  CHECK_FALSE(hyperpix::verify_password("secret", created->password_hash));
+
+  const auto set = hyperpix::set_user_password(*db, "paula@test.local", "secret");
+  REQUIRE(set.has_value());
+  CHECK_FALSE(set->password_pending());
+  CHECK(hyperpix::verify_password("secret", set->password_hash));
+
+  // A second call changes the password in place.
+  const auto changed = hyperpix::set_user_password(*db, "paula@test.local", "another");
+  REQUIRE(changed.has_value());
+  CHECK(hyperpix::verify_password("another", changed->password_hash));
+  CHECK_FALSE(hyperpix::verify_password("secret", changed->password_hash));
+
+  CHECK_FALSE(hyperpix::set_user_password(*db, "paula@test.local", "short").has_value()); // too short
+  CHECK_FALSE(hyperpix::set_user_password(*db, "paula@test.local", "").has_value());      // empty
+  CHECK_FALSE(hyperpix::set_user_password(*db, "ghost@test.local", "secret").has_value()); // unknown user
+}
+
+TEST_CASE("user: a password change survives a database reopen and keeps the account intact") {
+  hyperpix::test::TempDir dir;
+  const auto config = hyperpix::test::config_for(dir);
+  const Dirs dirs = make_dirs(dir.path, "persist");
+  {
+    auto db = hyperpix::test::open_db(config);
+    const auto created = hyperpix::create_user(config, *db, "persist@test.local", dirs.media, dirs.data, true);
+    REQUIRE(created.has_value());
+    REQUIRE(hyperpix::set_user_password(*db, "persist@test.local", "first-secret").has_value());
+    db->close();
+  }
+
+  // A fresh handle on the same database reads back the new credential.
+  auto db = hyperpix::test::open_db(config);
+  const auto loaded = db->user_by_email("persist@test.local");
+  REQUIRE(loaded.has_value());
+  CHECK_FALSE(loaded->password_pending());
+  CHECK(hyperpix::verify_password("first-secret", loaded->password_hash));
+  CHECK_FALSE(hyperpix::verify_password("second-secret", loaded->password_hash));
+
+  // Changing the password leaves the email, name, directories and admin flag alone.
+  REQUIRE(hyperpix::set_user_password(*db, "persist@test.local", "second-secret").has_value());
+  const auto changed = db->user_by_email("persist@test.local");
+  REQUIRE(changed.has_value());
+  CHECK(hyperpix::verify_password("second-secret", changed->password_hash));
+  CHECK_FALSE(hyperpix::verify_password("first-secret", changed->password_hash));
+  CHECK(changed->is_admin());
+  CHECK(changed->email == "persist@test.local");
+  CHECK(changed->name == "persist@test.local");
+  CHECK(changed->media_dir == dirs.media);
+  CHECK(changed->data_dir == dirs.data);
+
+  // Six characters is the minimum; five are refused without disturbing the
+  // current password.
+  CHECK_FALSE(hyperpix::set_user_password(*db, "persist@test.local", "abcde").has_value());
+  CHECK(hyperpix::verify_password("second-secret", db->user_by_email("persist@test.local")->password_hash));
+  REQUIRE(hyperpix::set_user_password(*db, "persist@test.local", "abcdef").has_value());
+  CHECK(hyperpix::verify_password("abcdef", db->user_by_email("persist@test.local")->password_hash));
+}
+
+TEST_CASE("user: reset locks the account and passwd unlocks it again") {
+  hyperpix::test::TempDir dir;
+  const auto config = hyperpix::test::config_for(dir);
+  auto db = hyperpix::test::open_db(config);
+  const Dirs dirs = make_dirs(dir.path, "lock");
+  (void)hyperpix::create_user(config, *db, "lock@test.local", dirs.media, dirs.data, false);
+
+  REQUIRE(hyperpix::set_user_password(*db, "lock@test.local", "unlock-me").has_value());
+  CHECK(hyperpix::verify_password("unlock-me", db->user_by_email("lock@test.local")->password_hash));
+
+  // reset removes the credential: there is no password to verify against.
+  const auto locked = hyperpix::reset_user_password(*db, "lock@test.local");
+  REQUIRE(locked.has_value());
+  CHECK(locked->password_pending());
+  CHECK_FALSE(hyperpix::verify_password("unlock-me", locked->password_hash));
+  CHECK_FALSE(hyperpix::set_user_password(*db, "lock@test.local", "bad").has_value()); // still validated
+
+  // passwd defines a new one and clears the pending flag.
+  const auto unlocked = hyperpix::set_user_password(*db, "lock@test.local", "unlock-me-2");
+  REQUIRE(unlocked.has_value());
+  CHECK_FALSE(unlocked->password_pending());
+  CHECK(hyperpix::verify_password("unlock-me-2", unlocked->password_hash));
+  CHECK_FALSE(hyperpix::verify_password("unlock-me", unlocked->password_hash));
+}
+
+TEST_CASE("user: changing one account's password leaves the other untouched") {
+  hyperpix::test::TempDir dir;
+  const auto config = hyperpix::test::config_for(dir);
+  auto db = hyperpix::test::open_db(config);
+  const Dirs first = make_dirs(dir.path, "alpha");
+  const Dirs second = make_dirs(dir.path, "bravo");
+  (void)hyperpix::create_user(config, *db, "alpha@test.local", first.media, first.data, false);
+  (void)hyperpix::create_user(config, *db, "bravo@test.local", second.media, second.data, false);
+
+  REQUIRE(hyperpix::set_user_password(*db, "alpha@test.local", "alpha-secret").has_value());
+  REQUIRE(hyperpix::set_user_password(*db, "bravo@test.local", "bravo-secret").has_value());
+  const auto alpha = db->user_by_email("alpha@test.local");
+  const auto bravo = db->user_by_email("bravo@test.local");
+  REQUIRE(alpha.has_value());
+  REQUIRE(bravo.has_value());
+  CHECK(hyperpix::verify_password("alpha-secret", alpha->password_hash));
+  CHECK_FALSE(hyperpix::verify_password("bravo-secret", alpha->password_hash));
+  CHECK(hyperpix::verify_password("bravo-secret", bravo->password_hash));
+  CHECK_FALSE(hyperpix::verify_password("alpha-secret", bravo->password_hash));
+
+  // Locking one account does not affect the other.
+  REQUIRE(hyperpix::reset_user_password(*db, "alpha@test.local").has_value());
+  CHECK_FALSE(hyperpix::verify_password("alpha-secret", db->user_by_email("alpha@test.local")->password_hash));
+  CHECK(hyperpix::verify_password("bravo-secret", db->user_by_email("bravo@test.local")->password_hash));
+}
+
+TEST_CASE("user: reset removes the password so the account can no longer log in") {
   hyperpix::test::TempDir dir;
   const auto config = hyperpix::test::config_for(dir);
   auto db = hyperpix::test::open_db(config);
@@ -230,6 +350,7 @@ TEST_CASE("user: reset clears the password and re-arms first-login setup") {
   REQUIRE(reset.has_value());
   CHECK(reset->password_pending());
   CHECK(reset->password_hash.empty());
+  CHECK_FALSE(hyperpix::verify_password("secret", reset->password_hash));
   CHECK_FALSE(hyperpix::reset_user_password(*db, "ghost@test.local").has_value());
 }
 
@@ -247,7 +368,7 @@ TEST_CASE("user: no account, and no administrator, exists by default") {
   const auto root = hyperpix::create_user(config, *db, "root@test.local", dirs.media, dirs.data, true);
   REQUIRE(root.has_value());
   CHECK(root->is_admin());
-  CHECK(root->password_pending()); // still chooses a password on first login
+  CHECK(root->password_pending()); // no password yet: it cannot log in
   CHECK(root->password_hash.empty());
 }
 

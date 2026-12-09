@@ -282,40 +282,6 @@ std::string login_page(const Config& config, std::string_view error, std::string
       html_escape(config.instance_name), logo(44), error_html, html_escape(email), html_escape(next));
 }
 
-std::string welcome_page(const Config& config, std::string_view email, std::string_view error,
-                         std::string_view next) {
-  const std::string error_html = error.empty() ? std::string{}
-                                               : fmt::format(R"(<div class="form-error">{}</div>)", html_escape(error));
-  return fmt::format(
-      R"(<!DOCTYPE html>
-<html lang="en" class="dark">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Welcome · {0}</title>
-<link rel="icon" type="image/svg+xml" href="/hyperpix.svg">
-<link rel="stylesheet" href="/static/app.css?v=0.2.0">
-</head>
-<body class="auth-page">
-<div class="auth-bg"></div>
-<main class="auth-card">
-  <div class="auth-logo">{1}<div><div class="auth-brand">Welcome</div><div class="auth-sub">Choose a password for {2}</div></div></div>
-  {3}
-  <form method="post" action="/auth/welcome" class="auth-form">
-    <input type="hidden" name="email" value="{2}">
-    <input type="hidden" name="next" value="{4}">
-    <label>New password<input type="password" name="password" minlength="6" autocomplete="new-password" required autofocus></label>
-    <label>Confirm password<input type="password" name="confirm" minlength="6" autocomplete="new-password" required></label>
-    <button class="btn primary full" type="submit">Set password &amp; sign in</button>
-  </form>
-  <div class="login-hint">Your library has been prepared. Pick a password to finish setting up your account.</div>
-  <div class="auth-footer">Hyperpix v0.1 · Single binary · C++</div>
-</main>
-</body>
-</html>)",
-      html_escape(config.instance_name), logo(44), html_escape(email), error_html, html_escape(next));
-}
-
 std::string asset_tile(const Asset& asset) {
   const std::string favorite = asset.favorite() ? icon("favorite", 16) : std::string{};
   const std::string video = asset.kind == AssetKind::Video ? fmt::format(R"(<span class="tile-badge">{}</span>)", icon("play", 14)) : std::string{};

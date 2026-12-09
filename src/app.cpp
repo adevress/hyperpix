@@ -769,8 +769,11 @@ HttpResponse App::route(const HttpRequest& request) {
       return HttpResponse::json(429, R"({"message":"too many attempts"})");
     }
     const auto account = db_.user_by_email(email);
-    const bool valid = account.has_value() && verify_password(password, account->password_hash);
-    if (!account.has_value()) {
+    const bool has_password = account.has_value() && !account->password_hash.empty();
+    const bool valid = has_password && verify_password(password, account->password_hash);
+    if (!has_password) {
+      // Unknown accounts and accounts without a password run the same dummy
+      // hash so the response time does not reveal the account state.
       (void)verify_password(password, dummy_password_hash());
     }
     if (!valid) {
@@ -816,14 +819,12 @@ HttpResponse App::route(const HttpRequest& request) {
       return HttpResponse::html(429, login_page(config_, "Too many attempts. Try again later.", email->second, next));
     }
     const auto user = db_.user_by_email(email->second);
-    if (user.has_value() && user->password_pending()) {
-      // created by `hyperpix user add`: choose a password on first login
-      return redirect_for(request, 
-          fmt::format("/auth/welcome?email={}&next={}", url_encode(user->email), url_encode(next)));
-    }
-    const bool valid = user.has_value() && verify_password(password->second, user->password_hash);
-    if (!user.has_value()) {
-      (void)verify_password(password->second, dummy_password_hash()); // constant-time-ish unknown user
+    const bool has_password = user.has_value() && !user->password_hash.empty();
+    const bool valid = has_password && verify_password(password->second, user->password_hash);
+    if (!has_password) {
+      // Unknown accounts and accounts without a password run the same dummy
+      // hash so the response time does not reveal the account state.
+      (void)verify_password(password->second, dummy_password_hash());
     }
     if (!valid) {
       login_throttle().fail(throttle_key, now_ms());
@@ -850,45 +851,6 @@ HttpResponse App::route(const HttpRequest& request) {
     }
     return redirect_for(request, "/auth/login", make_cookie(k_session_cookie, "", "/", -1));
   }
-  if (method == "GET" && path == "/auth/welcome") {
-    const std::string email = request.param("email");
-    const std::string next = safe_next(request.param("next"), "/photos");
-    const auto user = db_.user_by_email(email);
-    if (!user.has_value() || !user->password_pending()) {
-      return redirect_for(request, "/auth/login");
-    }
-    return HttpResponse::html(200, welcome_page(config_, email, "", next));
-  }
-  if (method == "POST" && path == "/auth/welcome") {
-    const auto form = parse_form(request.body);
-    const std::string email = form.count("email") != 0 ? form.at("email") : "";
-    const std::string password = form.count("password") != 0 ? form.at("password") : "";
-    const std::string confirm = form.count("confirm") != 0 ? form.at("confirm") : "";
-    const std::string next = safe_next(form.count("next") != 0 ? form.at("next") : request.param("next"), "/photos");
-    const auto user = db_.user_by_email(email);
-    if (!user.has_value() || !user->password_pending()) {
-      return redirect_for(request, "/auth/login");
-    }
-    if (password.size() < 6) {
-      return HttpResponse::html(400, welcome_page(config_, email, "Password must be at least 6 characters", next));
-    }
-    if (password != confirm) {
-      return HttpResponse::html(400, welcome_page(config_, email, "Passwords do not match", next));
-    }
-    User updated = *user;
-    updated.password_hash = hash_password(password);
-    updated.set_flag(k_user_password_pending, false);
-    (void)db_.put_user(updated);
-    Session session;
-    session.token = random_hex(32);
-    session.user_id = updated.id;
-    session.created_at = now_ms();
-    session.expires_at = session.created_at + config_.session_ttl_seconds * 1000;
-    (void)db_.put_session(session);
-    return redirect_for(request, next,
-                                  make_cookie(k_session_cookie, session.token, "/", config_.session_ttl_seconds));
-  }
-
   if (!auth.user.has_value()) {
     if (starts_with(path, "/api/") && !starts_with(path, "/api/share/")) {
       return HttpResponse::json(401, R"({"error":"unauthorized"})");
@@ -1574,16 +1536,15 @@ HttpResponse App::route(const HttpRequest& request) {
     body += fmt::format(R"(<div class="cards"><div class="card"><div class="stat">{}</div><h3>Users</h3></div><div class="card"><div class="stat">{}</div><h3>Uploads</h3></div><div class="card"><div class="stat">{}</div><h3>Thumbnails</h3></div><div class="card"><div class="stat">{}</div><h3>Errors</h3></div></div>)",
                         users.size(), jobs_.uploads.load(), jobs_.thumbnails.load(), jobs_.errors.load());
     body += fmt::format(R"(<h2 class="section-title">Users</h2><div class="card"><table class="table"><thead><tr><th>Email</th><th>Name</th><th>Role</th><th>Assets</th><th>Storage</th></tr></thead><tbody>{}</tbody></table></div>)", rows);
-    body += R"(<h2 class="section-title">Create user</h2><div class="card"><form method="post" action="/admin/users" hx-post="/admin/users"><div class="field"><label>Email</label><input type="email" name="email" required></div><div class="field"><label>Name</label><input name="name" required></div><div class="field"><label>Password</label><input type="password" name="password" required></div><div class="field"><label><input type="checkbox" name="admin" value="1"> Administrator</label></div><button class="btn primary" type="submit">Create user</button></form></div>)";
+    body += R"(<h2 class="section-title">Create user</h2><div class="card"><form method="post" action="/admin/users" hx-post="/admin/users"><div class="field"><label>Email</label><input type="email" name="email" required></div><div class="field"><label>Name</label><input name="name" required></div><div class="field"><label><input type="checkbox" name="admin" value="1"> Administrator</label></div><button class="btn primary" type="submit">Create user</button></form><p>New accounts have no password and cannot log in until one is set with <code>hyperpix user passwd</code>.</p></div>)";
     body += fmt::format(R"(<h2 class="section-title">Recent activity</h2><div class="card"><table class="table"><thead><tr><th>When</th><th>Action</th><th>Detail</th></tr></thead><tbody>{}</tbody></table></div>)", activity_rows);
     return HttpResponse::html(200, shell_for(*this, db_, user, "admin", "Administration", body, request));
   }
   if (method == "POST" && path == "/admin/users" && user.is_admin()) {
     const auto form = parse_form(request.body);
     const auto email = form.find("email");
-    const auto password = form.find("password");
-    if (email == form.end() || password == form.end()) {
-      return HttpResponse::text(400, "email and password required\n");
+    if (email == form.end()) {
+      return HttpResponse::text(400, "email required\n");
     }
     if (db_.user_by_email(email->second).has_value()) {
       return redirect_for(request, "/admin");
@@ -1592,9 +1553,10 @@ HttpResponse App::route(const HttpRequest& request) {
     created.id = random_uuid();
     created.email = email->second;
     created.name = form.count("name") != 0 ? form.at("name") : email->second;
-    created.password_hash = hash_password(password->second);
+    created.password_hash.clear();
+    created.set_flag(k_user_password_pending, true);
     if (form.count("admin") != 0) {
-      created.flags = static_cast<std::uint8_t>(1U << k_user_admin);
+      created.flags = static_cast<std::uint8_t>(created.flags | (1U << k_user_admin));
     }
     created.created_at = now_ms();
     (void)db_.put_user(created);

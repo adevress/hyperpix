@@ -40,9 +40,6 @@ struct Shell {
 /// Standalone login screen (`next` is the local path to return to after login).
 [[nodiscard]] std::string login_page(const Config& config, std::string_view error, std::string_view email,
                                      std::string_view next = {});
-/// First-login page where a new user chooses their password.
-[[nodiscard]] std::string welcome_page(const Config& config, std::string_view email, std::string_view error,
-                                       std::string_view next = {});
 
 /// One timeline tile.
 [[nodiscard]] std::string asset_tile(const Asset& asset);

@@ -23,8 +23,8 @@ inline constexpr std::uint8_t k_asset_trashed = 2;
 inline constexpr std::uint8_t k_asset_live = 3;
 
 inline constexpr std::uint8_t k_user_admin = 0;
-/// Set when the account has no password yet: the user must choose one at the
-/// first login (the welcome page).
+/// Set while the account has no password: it cannot log in until an operator
+/// sets one (`hyperpix user passwd`).
 inline constexpr std::uint8_t k_user_password_pending = 1;
 
 struct Exif {

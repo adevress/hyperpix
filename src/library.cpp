@@ -804,6 +804,22 @@ std::uint64_t normalize_user_names(Database& db) {
   return updated;
 }
 
+Result<User> set_user_password(Database& db, std::string_view email, std::string_view password) {
+  if (password.size() < 6) {
+    return tl::unexpected("password must be at least 6 characters");
+  }
+  auto user = db.user_by_email(email);
+  if (!user.has_value()) {
+    return tl::unexpected(fmt::format("user {} not found", email));
+  }
+  user->password_hash = hash_password(password);
+  user->set_flag(k_user_password_pending, false);
+  if (const auto stored = db.put_user(*user); !stored.has_value()) {
+    return tl::unexpected(stored.error());
+  }
+  return *user;
+}
+
 Result<User> reset_user_password(Database& db, std::string_view email) {
   auto user = db.user_by_email(email);
   if (!user.has_value()) {

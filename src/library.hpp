@@ -103,8 +103,10 @@ void scan_library(dojio::RingEngine& engine, const Config& config, Database& db,
 [[nodiscard]] Result<ScanReport> scan_library_wait(const Config& config, Database& db, const User& user,
                                                    ScanProgressFn* progress = nullptr);
 
-/// Creates a user with no password (chosen on first login) and indexes its
-/// media directory as the collection. The email must be a valid email address;
+/// Creates a user with no password and indexes its media directory as the
+/// collection. The account cannot log in until a password is set with
+/// set_user_password (the `hyperpix user passwd` command). The email must be a
+/// valid email address;
 /// media_dir (photos and media) and data_dir (internal content, e.g.
 /// thumbnails) are both mandatory, must exist with read/write/search rights and
 /// must be different, non-overlapping directories. The user's name is the email
@@ -124,8 +126,12 @@ void scan_library(dojio::RingEngine& engine, const Config& config, Database& db,
 /// the fix-ups. Returns the number of records updated.
 [[nodiscard]] std::uint64_t normalize_user_names(Database& db);
 
-/// Clears a user's password and re-arms the first-login welcome page, so the
-/// password is chosen again through the GUI.
+/// Sets (or changes) a user's password. The password must be at least 6
+/// characters. Clears the password-pending flag, so the account can log in.
+[[nodiscard]] Result<User> set_user_password(Database& db, std::string_view email, std::string_view password);
+
+/// Clears a user's password, so the account can no longer log in until an
+/// operator sets a new one with set_user_password (`hyperpix user passwd`).
 [[nodiscard]] Result<User> reset_user_password(Database& db, std::string_view email);
 
 /// Deletes a user and their database records. Files under the user's collection

@@ -121,6 +121,13 @@ def main():
     )
     check(created.returncode == 0, f"user add CLI: {created.stderr.strip() or created.stdout.strip()}")
 
+    # accounts start without a password: define one through the CLI
+    passwd = subprocess.run(
+        [BINARY, "user", "passwd", "--db", db, "--email", "gui@test.local", "--password", "secret123"],
+        env=env, capture_output=True, text=True,
+    )
+    check(passwd.returncode == 0, f"user passwd CLI: {passwd.stderr.strip() or passwd.stdout.strip()}")
+
     port = free_port()
     env["HYPERPIX_BASE_URL"] = f"http://127.0.0.1:{port}"
     log_path = os.path.join(root, "server.log")
@@ -143,15 +150,10 @@ def main():
         status, _, body = anon.request("GET", "/static/app.js")
         check(status == 200 and b"IntersectionObserver" not in body, "app.js has no hand-written infinite scroll")
 
-        # 2. first login -> welcome page -> password
-        status, headers, _ = anon.request("POST", "/auth/login", b"email=gui%40test.local&password=whatever",
+        # 2. log in with the password defined through the CLI
+        status, headers, _ = anon.request("POST", "/auth/login", b"email=gui%40test.local&password=secret123",
                                           {"Content-Type": "application/x-www-form-urlencoded"})
-        check(status == 303 and "/auth/welcome" in headers.get("Location", ""), "pending user goes to the welcome page")
-        status, headers, _ = anon.request(
-            "POST", "/auth/welcome",
-            b"email=gui%40test.local&password=secret123&confirm=secret123",
-            {"Content-Type": "application/x-www-form-urlencoded"})
-        check(status == 303 and headers.get("Location") == "/photos", "welcome page sets the password and signs in")
+        check(status == 303 and headers.get("Location") == "/photos", "login signs in with the CLI-set password")
 
         # 3. existing collection is visible
         status, _, body = anon.request("GET", "/photos")

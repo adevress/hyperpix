@@ -260,7 +260,9 @@ std::int32_t run_user_command(const hyperpix::Config& config, hyperpix::Database
     const auto stats = db.stats(user->id);
     fmt::print("created {} {} with {} imported asset(s)\n", user->is_admin() ? "administrator" : "user",
                user->email, stats.assets);
-    fmt::print("the user will choose a password on first login at /auth/login\n");
+    fmt::print("no password is set yet: the account cannot log in until one is defined with "
+               "'hyperpix user passwd --email {}'\n",
+               user->email);
     return 0;
   }
   case hyperpix::Command::UserModify: {
@@ -314,13 +316,32 @@ std::int32_t run_user_command(const hyperpix::Config& config, hyperpix::Database
                report->updated, report->skipped);
     return 0;
   }
+  case hyperpix::Command::UserPasswd: {
+    std::string password = cli.password;
+    if (password.empty()) {
+      const auto prompted = hyperpix::prompt_password("New password: ");
+      if (!prompted.has_value()) {
+        fmt::print(stderr, "hyperpix: {}\n", prompted.error());
+        return 1;
+      }
+      password = *prompted;
+    }
+    const auto user = hyperpix::set_user_password(db, cli.email, password);
+    if (!user.has_value()) {
+      fmt::print(stderr, "hyperpix: {}\n", user.error());
+      return 1;
+    }
+    fmt::print("password set for {}; the account can now log in\n", user->email);
+    return 0;
+  }
   case hyperpix::Command::UserReset: {
     const auto user = hyperpix::reset_user_password(db, cli.email);
     if (!user.has_value()) {
       fmt::print(stderr, "hyperpix: {}\n", user.error());
       return 1;
     }
-    fmt::print("password cleared for {}: choose a new one on the next login at /auth/login\n", user->email);
+    fmt::print("password cleared for {}: it cannot log in until a new one is set with 'hyperpix user passwd'\n",
+               user->email);
     return 0;
   }
   case hyperpix::Command::UserDelete: {
@@ -341,7 +362,7 @@ std::int32_t run_user_command(const hyperpix::Config& config, hyperpix::Database
     for (const auto& user : users) {
       const auto stats = db.stats(user.id);
       fmt::print("{:<40} {:<6} {:>6} asset(s)  {}\n", user.email, user.is_admin() ? "admin" : "user",
-                 stats.assets, user.password_pending() ? "password pending" : "active");
+                 stats.assets, user.password_pending() ? "no password" : "active");
     }
     return 0;
   }

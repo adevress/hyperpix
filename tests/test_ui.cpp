@@ -270,16 +270,6 @@ TEST_CASE("imaging: unsupported image formats are ignored") {
   }
 }
 
-TEST_CASE("ui: the welcome page asks the new user for a password") {
-  hyperpix::Config config;
-  config.instance_name = "Hyperpix";
-  const std::string html = hyperpix::welcome_page(config, "new@test.local", "");
-  CHECK(html.find("Welcome") != std::string::npos);
-  CHECK(html.find("action=\"/auth/welcome\"") != std::string::npos);
-  CHECK(html.find("new@test.local") != std::string::npos);
-  CHECK(html.find("type=\"password\"") != std::string::npos);
-}
-
 TEST_CASE("ui: pages have no unexpanded format placeholders and escape user data") {
   const std::string shell_html = rendered_shell();
   CHECK_FALSE(contains_unexpanded_placeholder(shell_html));

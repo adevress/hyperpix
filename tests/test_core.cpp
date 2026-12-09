@@ -1,6 +1,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
+#include <string_view>
 #include <unistd.h>
 
 #include "cli.hpp"
@@ -34,6 +35,37 @@ hyperpix::Result<hyperpix::CliOptions> run_cli(std::vector<std::string> args) {
   }
   return hyperpix::parse_cli(static_cast<std::int32_t>(argv.size()), argv.data());
 }
+
+/// Feeds `input` to stdin through a pipe for the lifetime of the object, then
+/// restores the original descriptor. A non-terminal stdin makes prompt_password
+/// take its scriptable single-line path.
+struct StdinPipe {
+  int saved = -1;
+
+  explicit StdinPipe(std::string_view input) {
+    int fds[2] = {-1, -1};
+    if (::pipe(fds) != 0) {
+      return;
+    }
+    saved = ::dup(STDIN_FILENO);
+    (void)::dup2(fds[0], STDIN_FILENO);
+    ::close(fds[0]);
+    // The input is tiny; a short or failed write just makes the reader see EOF
+    // once the write end is closed below.
+    if (!input.empty() && ::write(fds[1], input.data(), input.size()) < 0) {
+      // Nothing to do: the reader still reaches EOF.
+    }
+    ::close(fds[1]);
+  }
+  ~StdinPipe() {
+    if (saved >= 0) {
+      (void)::dup2(saved, STDIN_FILENO);
+      ::close(saved);
+    }
+  }
+  StdinPipe(const StdinPipe&) = delete;
+  StdinPipe& operator=(const StdinPipe&) = delete;
+};
 
 } // namespace
 
@@ -88,6 +120,20 @@ TEST_CASE("cli: user add/delete/list and validation") {
   CHECK_FALSE(run_cli({"hyperpix", "user", "modify", "--db", "/db", "--mediadir", "/new", "--datadir",
                        "/var2"})
                   .has_value()); // needs --email
+  const auto passwd = run_cli({"hyperpix", "user", "passwd", "--db", "/db", "--email", "a@b.c", "--password", "secret123"});
+  REQUIRE(passwd.has_value());
+  CHECK(passwd->command == hyperpix::Command::UserPasswd);
+  CHECK(passwd->email == "a@b.c");
+  CHECK(passwd->password == "secret123");
+  // The password may be omitted and prompted for instead.
+  const auto spaced = run_cli({"hyperpix", "user", "passwd", "--db", "/db", "--email", "a@b.c", "--password", "with space"});
+  REQUIRE(spaced.has_value());
+  CHECK(spaced->password == "with space");
+  const auto prompt = run_cli({"hyperpix", "user", "passwd", "--db", "/db", "--email", "a@b.c"});
+  REQUIRE(prompt.has_value());
+  CHECK(prompt->command == hyperpix::Command::UserPasswd);
+  CHECK(prompt->password.empty());
+  CHECK_FALSE(run_cli({"hyperpix", "user", "passwd", "--db", "/db"}).has_value()); // email required
   const auto reset = run_cli({"hyperpix", "user", "reset", "--db", "/db", "--email", "a@b.c"});
   REQUIRE(reset.has_value());
   CHECK(reset->command == hyperpix::Command::UserReset);
@@ -98,6 +144,26 @@ TEST_CASE("cli: user add/delete/list and validation") {
   CHECK(scan->email == "a@b.c");
   CHECK_FALSE(run_cli({"hyperpix", "user", "scan", "--db", "/db"}).has_value()); // email required
   CHECK(run_cli({"hyperpix", "--help"})->command == hyperpix::Command::Help);
+}
+
+TEST_CASE("cli: prompt_password reads a piped password without a terminal") {
+  {
+    StdinPipe pipe{"correct horse\n"};
+    const auto result = hyperpix::prompt_password("Password: ");
+    REQUIRE(result.has_value());
+    CHECK(*result == "correct horse"); // the trailing newline is not part of it
+  }
+  {
+    StdinPipe pipe{"abcdef\nignored remainder\n"};
+    const auto result = hyperpix::prompt_password("Password: ");
+    REQUIRE(result.has_value());
+    CHECK(*result == "abcdef"); // only the first line is read
+  }
+  {
+    StdinPipe pipe{""}; // immediate EOF: no password available
+    const auto result = hyperpix::prompt_password("Password: ");
+    CHECK_FALSE(result.has_value());
+  }
 }
 
 TEST_CASE("password hashing round-trips") {

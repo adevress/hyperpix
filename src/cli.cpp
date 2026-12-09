@@ -1,5 +1,8 @@
 #include "cli.hpp"
 
+#include <termios.h>
+#include <unistd.h>
+
 #include <cxxopts.hpp>
 
 #include <fmt/format.h>
@@ -27,8 +30,11 @@ std::string cli_usage() {
       "      --datadir DIR         new internal content directory (required)\n"
       "  user scan --email EMAIL   re-scan the account media directory (changed\n"
       "                            files are re-indexed, unchanged ones are skipped)\n"
+      "  user passwd --email EMAIL define or change the account password\n"
+      "      --password PASSWORD   new password; omit it to be prompted\n"
       "  user delete --email EMAIL delete an account (pictures are kept on disk)\n"
-      "  user reset --email EMAIL  clear the password so it is chosen on next login\n"
+      "  user reset --email EMAIL  remove the password (the account cannot log in\n"
+      "                            again until `user passwd` sets a new one)\n"
       "  user list                 list accounts\n";
 }
 
@@ -40,6 +46,7 @@ Result<CliOptions> parse_cli(std::int32_t argc, char** argv) {
       ("listen", "listen address HOST:PORT (repeatable)", cxxopts::value<std::vector<std::string>>())
       ("db", "path to the database directory (required)", cxxopts::value<std::string>())
       ("email", "account email (used as the user name)", cxxopts::value<std::string>())
+      ("password", "new account password (user passwd)", cxxopts::value<std::string>())
       ("mediadir", "account media (photos) directory", cxxopts::value<std::string>())
       ("datadir", "account internal content directory", cxxopts::value<std::string>())
       ("admin", "grant administrator rights", cxxopts::value<bool>()->default_value("false"))
@@ -63,6 +70,9 @@ Result<CliOptions> parse_cli(std::int32_t argc, char** argv) {
   }
   if (result.count("email") != 0) {
     cli.email = result["email"].as<std::string>();
+  }
+  if (result.count("password") != 0) {
+    cli.password = result["password"].as<std::string>();
   }
   if (result.count("mediadir") != 0) {
     cli.media_dir = result["mediadir"].as<std::string>();
@@ -126,6 +136,13 @@ Result<CliOptions> parse_cli(std::int32_t argc, char** argv) {
     }
     return cli;
   }
+  if (action == "passwd") {
+    cli.command = Command::UserPasswd;
+    if (cli.email.empty()) {
+      return tl::unexpected("user passwd requires --email");
+    }
+    return cli;
+  }
   if (action == "reset") {
     cli.command = Command::UserReset;
     if (cli.email.empty()) {
@@ -145,6 +162,73 @@ Result<CliOptions> parse_cli(std::int32_t argc, char** argv) {
     return cli;
   }
   return tl::unexpected(fmt::format("unknown user action '{}'\n{}", action, cli_usage()));
+}
+
+Result<std::string> prompt_password(std::string_view prompt) {
+  // Read one line from the given descriptor, stopping at the newline.
+  const auto read_line = [](std::string_view label) -> Result<std::string> {
+    if (!label.empty()) {
+      fmt::print(stderr, "{}", label);
+    }
+    std::string line;
+    char buffer[256];
+    ssize_t count = 0;
+    bool complete = false;
+    while (!complete && (count = ::read(STDIN_FILENO, buffer, sizeof(buffer))) > 0) {
+      for (ssize_t i = 0; i < count; i += 1) {
+        if (buffer[i] == '\n') {
+          complete = true;
+          break;
+        }
+        line.push_back(buffer[i]);
+      }
+    }
+    if (!label.empty()) {
+      fmt::print(stderr, "\n");
+    }
+    if (count < 0) {
+      return tl::unexpected("failed to read the password");
+    }
+    return line;
+  };
+
+  if (::isatty(STDIN_FILENO) == 0) {
+    // Non-interactive: a single piped line is the password (no confirmation).
+    auto line = read_line({});
+    if (!line.has_value()) {
+      return line;
+    }
+    if (line->empty()) {
+      return tl::unexpected("no password provided");
+    }
+    return line;
+  }
+
+  termios saved{};
+  if (::tcgetattr(STDIN_FILENO, &saved) != 0) {
+    return tl::unexpected("cannot read a password from the terminal");
+  }
+  termios quiet = saved;
+  quiet.c_lflag &= ~static_cast<tcflag_t>(ECHO);
+  if (::tcsetattr(STDIN_FILENO, TCSAFLUSH, &quiet) != 0) {
+    return tl::unexpected("cannot disable terminal echo");
+  }
+  auto first = read_line(prompt);
+  auto second = first.has_value() ? read_line("Confirm password: ") : first;
+  (void)::tcsetattr(STDIN_FILENO, TCSAFLUSH, &saved); // restore echo before reporting
+  if (!first.has_value()) {
+    return first;
+  }
+  if (!second.has_value()) {
+    return second;
+  }
+  if (first->empty()) {
+    return tl::unexpected("no password provided");
+  }
+  if (*first != *second) {
+    return tl::unexpected("passwords do not match");
+  }
+  return first;
 }
 
 } // namespace hyperpix

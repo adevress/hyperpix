@@ -54,8 +54,11 @@ commands:
       --datadir DIR         new internal content directory (required)
   user scan --email EMAIL   re-scan the account media directory (changed files
                             are re-indexed, unchanged ones are skipped)
+  user passwd --email EMAIL define or change the account password
+      --password PASSWORD   new password; omit it to be prompted
   user delete --email EMAIL delete an account (pictures are kept on disk)
-  user reset --email EMAIL  clear the password so it is chosen on next login
+  user reset --email EMAIL  remove the password (the account cannot log in
+                            again until `user passwd` sets a new one)
   user list                 list accounts
 ```
 
@@ -63,7 +66,8 @@ commands:
 | --- | --- | --- | --- |
 | `--db PATH` | every command | **yes** | RocksDB database directory. Created if missing. |
 | `--listen HOST:PORT` | `serve` | no | Listen address; repeatable. Defaults to `0.0.0.0:2283` when omitted. `HOST` may be empty (`:8080`) and the `PORT` may be given alone. |
-| `--email EMAIL` | `user add/modify/scan/delete/reset` | yes | Account email; it is also the account name. |
+| `--email EMAIL` | `user add/modify/scan/passwd/delete/reset` | yes | Account email; it is also the account name. |
+| `--password PASSWORD` | `user passwd` | no | New account password. Omit it to be prompted on the terminal (twice, without echo); when stdin is not a terminal a single line is read from stdin. Must be at least 6 characters. |
 | `--mediadir DIR` | `user add/modify` | yes | The account's **media directory**: all its photos and videos. Indexed in place. Validated as described below. |
 | `--datadir DIR` | `user add/modify` | yes | The account's **data directory**: Hyperpix-internal content (thumbnails, previews, ...). Must be a different, non-overlapping directory from `--mediadir`. Validated as described below. |
 | `--admin` | `user add` | no | Grants administrator rights (access to `/admin`). Without it the account is a regular user. |
@@ -196,9 +200,16 @@ mkdir -p /srv/pics /srv/hyperpix-data/admin
     --email admin@example.com --mediadir /srv/pics --datadir /srv/hyperpix-data/admin --admin
 ```
 
-Every new account starts with a pending password: the user chooses one on the
-welcome page at the first login (`/auth/login` → `/auth/welcome`). An operator
-can re-arm that flow with `user reset --email …`.
+Every new account starts with **no password** and therefore **cannot log in**.
+An operator defines (or later changes) it with `user passwd --email …`:
+
+```sh
+./build-agent/hyperpix --db /var/lib/hyperpix/db user passwd \
+    --email admin@example.com --password 'a-strong-secret'
+```
+
+Omit `--password` to be prompted instead. `user reset --email …` removes the
+password again, locking the account until a new one is set.
 
 ## Full example
 

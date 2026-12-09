@@ -215,7 +215,7 @@ Embedded `exif` (field 17), in order:
 | Bit | Constant | Meaning |
 | --- | --- | --- |
 | 0 | `k_user_admin` | Administrator (access to `/admin`). |
-| 1 | `k_user_password_pending` | No password yet; must choose one on the welcome page. |
+| 1 | `k_user_password_pending` | No password yet; the account cannot log in until an operator sets one with `user passwd`. |
 
 `Asset.flags` (bit positions):
 
