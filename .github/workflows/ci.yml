@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  NIX_CONFIG: 'experimental-features = nix-command flakes'
+
+# Every job builds a target of the flake (flake.nix): the toolchain, the
+# dependency sources and the nixpkgs revision all come from flake.lock, and the
+# derivations themselves run the test suite in their check phase.
+jobs:
+  # build and run the tests with both supported toolchains
+  build-test:
+    name: ${{ matrix.compiler.name }} build + tests
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler:
+          - name: gcc
+            package: hyperpix
+          - name: clang
+            package: hyperpix-clang
+    steps:
+      - uses: actions/checkout@v6
+      - uses: cachix/install-nix-action@v31
+      - name: Build and test with ${{ matrix.compiler.name }} via nix
+        run: nix build -L .#${{ matrix.compiler.package }}
