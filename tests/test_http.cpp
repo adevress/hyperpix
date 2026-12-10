@@ -1,8 +1,11 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -23,6 +26,36 @@ using hyperpix::HttpResponse;
 namespace {
 
 HttpResponse dispatch_route(App& app, const HttpRequest& request) { return app.dispatch(request); }
+
+/// The `cursor` query value of the first timeline sentinel in an HTML page, or
+/// an empty string when the response has no sentinel (the last page).
+std::string sentinel_cursor(const std::string& html, std::string_view view = "active") {
+  const std::string marker = "hx-get=\"/photos/timeline?view=" + std::string{view} + "&cursor=";
+  const auto start = html.find(marker);
+  if (start == std::string::npos) {
+    return {};
+  }
+  const auto from = start + marker.size();
+  const auto end = html.find('"', from);
+  return end == std::string::npos ? std::string{} : html.substr(from, end - from);
+}
+
+/// The asset ids of every rendered timeline tile, in document order.
+std::vector<std::string> tile_ids(const std::string& html) {
+  std::vector<std::string> ids;
+  const std::string marker = "data-asset-id=\"";
+  std::size_t pos = 0;
+  while ((pos = html.find(marker, pos)) != std::string::npos) {
+    const auto from = pos + marker.size();
+    const auto end = html.find('"', from);
+    if (end == std::string::npos) {
+      break;
+    }
+    ids.push_back(html.substr(from, end - from));
+    pos = end;
+  }
+  return ids;
+}
 
 } // namespace
 
@@ -664,6 +697,152 @@ TEST_CASE("http: the timeline HTMX endpoint returns a fragment without the wrapp
   REQUIRE(fragment.status == 200);
   CHECK(fragment.body.find("timeline-group") != std::string::npos);
   CHECK(fragment.body.find("id=\"timeline\"") == std::string::npos); // no wrapper for hx-swap=outerHTML
+}
+
+TEST_CASE("http: infinite scroll walks every timeline page without duplicates") {
+  hyperpix::test::TempDir dir;
+  const auto config = hyperpix::test::config_for(dir);
+  auto db = hyperpix::test::open_db(config);
+  const auto user = hyperpix::test::make_user(*db, "scroll@test.local");
+  constexpr std::int64_t base = 1'700'000'000'000;
+  constexpr std::int32_t total = 61; // one full page (60) plus a partial one
+  for (std::int32_t i = 0; i < total; i += 1) {
+    hyperpix::test::make_asset(config, *db, user.id, "p" + std::to_string(i) + ".jpg", base - i * 1000);
+  }
+  App app(config, *db);
+  const auto token = hyperpix::test::make_session(*db, user.id);
+
+  std::set<std::string> seen;
+  std::string cursor;
+  std::size_t pages = 0;
+  for (;;) {
+    const std::string path =
+        cursor.empty() ? "/photos" : "/photos/timeline?view=active&cursor=" + cursor;
+    const auto response = dispatch_route(app, hyperpix::test::make_request("GET", path, {}, token));
+    REQUIRE(response.status == 200);
+    const auto ids = tile_ids(response.body);
+    CHECK_FALSE(ids.empty());
+    for (const auto& id : ids) {
+      CHECK(seen.insert(id).second); // never a duplicate across pages
+    }
+    pages += 1;
+    cursor = sentinel_cursor(response.body);
+    if (cursor.empty()) {
+      break;
+    }
+    REQUIRE(pages < 10); // guard against a cursor that loops forever
+  }
+  CHECK(pages == 2);
+  CHECK(seen.size() == total);
+  CHECK(seen.size() == db->stats(user.id).assets);
+}
+
+TEST_CASE("http: a day cut short by a page boundary keeps its true count") {
+  hyperpix::test::TempDir dir;
+  const auto config = hyperpix::test::config_for(dir);
+  auto db = hyperpix::test::open_db(config);
+  const auto user = hyperpix::test::make_user(*db, "counts@test.local");
+  constexpr std::int64_t base = 1'700'000'000'000;
+  constexpr std::int32_t total = 61;
+  for (std::int32_t i = 0; i < total; i += 1) {
+    hyperpix::test::make_asset(config, *db, user.id, "p" + std::to_string(i) + ".jpg", base - i * 1000);
+  }
+  App app(config, *db);
+  const auto token = hyperpix::test::make_session(*db, user.id);
+
+  const auto first = dispatch_route(app, hyperpix::test::make_request("GET", "/photos", {}, token));
+  REQUIRE(first.status == 200);
+  // All 61 photos share one UTC day, so the first page already shows the whole
+  // day's count even though only 60 tiles fit.
+  CHECK(first.body.find("<span data-count=\"61\">61</span>") != std::string::npos);
+
+  const auto cursor = sentinel_cursor(first.body);
+  REQUIRE_FALSE(cursor.empty());
+  const auto second =
+      dispatch_route(app, hyperpix::test::make_request("GET", "/photos/timeline?view=active&cursor=" + cursor, {}, token));
+  REQUIRE(second.status == 200);
+  // The next page continues the same day: tiles only, no repeated date header,
+  // and no client-side merge step.
+  CHECK(second.body.find("<div class=\"timeline-date\">") == std::string::npos);
+  CHECK(second.body.find("data-asset-id=") != std::string::npos);
+  CHECK(sentinel_cursor(second.body).empty());
+}
+
+TEST_CASE("http: a page that opens a new day appends its section out of band") {
+  hyperpix::test::TempDir dir;
+  const auto config = hyperpix::test::config_for(dir);
+  auto db = hyperpix::test::open_db(config);
+  const auto user = hyperpix::test::make_user(*db, "days@test.local");
+  constexpr std::int64_t k_day_ms = 86'400'000;
+  constexpr std::int64_t base = 1'700'000'000'000;
+  for (std::int32_t i = 0; i < 60; i += 1) {
+    hyperpix::test::make_asset(config, *db, user.id, "a" + std::to_string(i) + ".jpg", base - i * 1000);
+  }
+  hyperpix::test::make_asset(config, *db, user.id, "b0.jpg", base - k_day_ms);
+  App app(config, *db);
+  const auto token = hyperpix::test::make_session(*db, user.id);
+
+  const auto first = dispatch_route(app, hyperpix::test::make_request("GET", "/photos", {}, token));
+  REQUIRE(first.status == 200);
+  CHECK(first.body.find("<span data-count=\"60\">60</span>") != std::string::npos);
+
+  const auto cursor = sentinel_cursor(first.body);
+  REQUIRE_FALSE(cursor.empty());
+  const auto second =
+      dispatch_route(app, hyperpix::test::make_request("GET", "/photos/timeline?view=active&cursor=" + cursor, {}, token));
+  REQUIRE(second.status == 200);
+  // The next photo is a new day: its section is appended to #timeline out of
+  // band while the in-band swap clears the old sentinel.
+  CHECK(second.body.find("hx-swap-oob=\"beforeend:#timeline\"") != std::string::npos);
+  CHECK(second.body.find("<div class=\"timeline-date\">") != std::string::npos);
+}
+
+TEST_CASE("http: the timeline endpoint paginates the requested view") {
+  hyperpix::test::TempDir dir;
+  const auto config = hyperpix::test::config_for(dir);
+  auto db = hyperpix::test::open_db(config);
+  const auto user = hyperpix::test::make_user(*db, "views@test.local");
+  constexpr std::int64_t base = 1'700'000'000'000;
+
+  // More favorites than one page, so the favorites view has a sentinel too.
+  for (std::int32_t i = 0; i < 61; i += 1) {
+    auto favorite = hyperpix::test::make_asset(config, *db, user.id, "fav" + std::to_string(i) + ".jpg", base - i * 1000);
+    favorite.flags |= static_cast<std::uint8_t>(1U << hyperpix::k_asset_favorite);
+    REQUIRE(db->update_asset(favorite).has_value());
+  }
+  auto archived = hyperpix::test::make_asset(config, *db, user.id, "arch.jpg", base - 100'000);
+  archived.flags |= static_cast<std::uint8_t>(1U << hyperpix::k_asset_archived);
+  REQUIRE(db->update_asset(archived).has_value());
+
+  App app(config, *db);
+  const auto token = hyperpix::test::make_session(*db, user.id);
+
+  // The favorites view paginates favorites and advertises its own view.
+  const auto favorites =
+      dispatch_route(app, hyperpix::test::make_request("GET", "/photos/timeline?view=favorites", {}, token));
+  REQUIRE(favorites.status == 200);
+  CHECK(tile_ids(favorites.body).size() == 60);
+  CHECK(favorites.body.find("/photos/timeline?view=favorites&cursor=") != std::string::npos);
+
+  // The archive view returns only the archived photo, and no sentinel.
+  const auto archive =
+      dispatch_route(app, hyperpix::test::make_request("GET", "/photos/timeline?view=archive", {}, token));
+  REQUIRE(archive.status == 200);
+  const auto archive_ids = tile_ids(archive.body);
+  REQUIRE(archive_ids.size() == 1);
+  CHECK(archive_ids.front() == archived.id);
+  CHECK(sentinel_cursor(archive.body, "archive").empty());
+
+  // An unknown view falls back to the active timeline instead of erroring.
+  const auto fallback =
+      dispatch_route(app, hyperpix::test::make_request("GET", "/photos/timeline?view=bogus", {}, token));
+  REQUIRE(fallback.status == 200);
+  CHECK(tile_ids(fallback.body).size() == 60);
+
+  // The favorites page advertises the matching view to its sentinel.
+  const auto page = dispatch_route(app, hyperpix::test::make_request("GET", "/favorites", {}, token));
+  REQUIRE(page.status == 200);
+  CHECK(page.body.find("/photos/timeline?view=favorites") != std::string::npos);
 }
 
 TEST_CASE("http: viewer actions submitted with back=viewer return to the viewer") {

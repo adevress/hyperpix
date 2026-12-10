@@ -26,6 +26,15 @@ std::string inverted_rank(std::int64_t taken_at) {
   return be_u64(~static_cast<std::uint64_t>(taken_at));
 }
 
+/// Inverse of `inverted_rank`, reading the 8 big-endian bytes at `bytes`.
+std::int64_t decode_rank(const char* bytes) {
+  std::uint64_t value = 0;
+  for (std::uint32_t i = 0; i < 8; i += 1) {
+    value = (value << 8) | static_cast<unsigned char>(bytes[i]);
+  }
+  return static_cast<std::int64_t>(~value);
+}
+
 std::string rank_key(std::string_view prefix, std::string_view owner, std::int64_t taken_at,
                      std::string_view id) {
   return fmt::format("{}:{}:{}:{}", prefix, owner, inverted_rank(taken_at), id);
@@ -344,6 +353,25 @@ std::vector<Asset> Database::assets(std::string_view owner_id, AssetView view, s
     }
   }
   return result;
+}
+
+std::uint64_t Database::day_asset_count(std::string_view owner_id, AssetView view, std::int64_t taken_at) {
+  const std::string base = view_prefix(view) + ":" + std::string{owner_id} + ":";
+  const std::int64_t day_start = day_number(taken_at) * 86'400'000;
+  const std::int64_t day_end = day_start + 86'400'000; // exclusive
+  // The index is descending by taken_at, so the newest item of the day has the
+  // smallest rank key: seek there and count down to the day boundary.
+  const std::string start = base + inverted_rank(day_end - 1);
+  std::uint64_t count = 0;
+  std::unique_ptr<rocksdb::Iterator> it{db_->NewIterator(rocksdb::ReadOptions{})};
+  for (it->Seek(start); it->Valid() && it->key().starts_with(base); it->Next()) {
+    const std::string key = it->key().ToString();
+    if (decode_rank(key.data() + base.size()) < day_start) {
+      break;
+    }
+    count += 1;
+  }
+  return count;
 }
 
 std::vector<Asset> Database::all_assets(std::string_view owner_id) {

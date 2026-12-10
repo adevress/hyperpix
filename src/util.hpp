@@ -38,6 +38,8 @@ struct DateTime {
 [[nodiscard]] std::string format_time(std::int64_t epoch_ms);          // 14:32
 [[nodiscard]] std::string format_long_date(std::int64_t epoch_ms);     // Friday, March 8, 2024
 [[nodiscard]] std::string format_compact_date(std::int64_t epoch_ms);  // Mar 8, 2024
+/// UTC day index of a timestamp; the key the timeline groups by.
+[[nodiscard]] std::int64_t day_number(std::int64_t epoch_ms);
 [[nodiscard]] std::string day_label(std::int64_t epoch_ms);            // Today / Yesterday / March 8, 2024
 [[nodiscard]] std::string month_label(std::int64_t epoch_ms);          // March 2024
 [[nodiscard]] std::string month_day_label(std::int64_t epoch_ms);      // March 8

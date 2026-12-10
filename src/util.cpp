@@ -21,11 +21,6 @@ constexpr std::array<std::string_view, 12> k_months_short = {"Jan", "Feb", "Mar"
 constexpr std::array<std::string_view, 7> k_weekdays = {"Sunday", "Monday", "Tuesday", "Wednesday",
                                                        "Thursday", "Friday", "Saturday"};
 
-std::int64_t day_number(std::int64_t epoch_ms) {
-  const std::int64_t seconds = epoch_ms / 1000;
-  return seconds >= 0 ? seconds / 86400 : (seconds - 86399) / 86400;
-}
-
 bool ascii_case_equal(std::string_view a, std::string_view b) {
   if (a.size() != b.size()) {
     return false;
@@ -91,6 +86,11 @@ std::string format_long_date(std::int64_t epoch_ms) {
 std::string format_compact_date(std::int64_t epoch_ms) {
   const DateTime dt = to_datetime(epoch_ms);
   return fmt::format("{} {}, {}", k_months_short[static_cast<std::uint64_t>(dt.month - 1)], dt.day, dt.year);
+}
+
+std::int64_t day_number(std::int64_t epoch_ms) {
+  const std::int64_t seconds = epoch_ms / 1000;
+  return seconds >= 0 ? seconds / 86400 : (seconds - 86399) / 86400;
 }
 
 std::string day_label(std::int64_t epoch_ms) {

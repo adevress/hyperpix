@@ -48,11 +48,23 @@ struct Shell {
 /// Like asset_grid but serving media through the public share endpoints, so an
 /// unauthenticated visitor can load every thumbnail.
 [[nodiscard]] std::string shared_asset_grid(const std::vector<Asset>& assets, std::string_view share_key);
-/// Date-grouped timeline plus the infinite-scroll sentinel.
-[[nodiscard]] std::string timeline(const std::vector<Asset>& assets, std::string_view next_cursor, bool has_more);
-/// Just the new groups and their sentinel (HTMX swap target for infinite scroll).
+/// Date-grouped timeline plus the infinite-scroll sentinel. `last_day_total`
+/// is the true size of the last group's day when the page limit cut it short
+/// (0 means the group is complete), so its header count stays accurate.
+[[nodiscard]] std::string timeline(const std::vector<Asset>& assets, std::string_view next_cursor, bool has_more,
+                                   AssetView view = AssetView::Active, std::uint64_t last_day_total = 0);
+/// The HTMX infinite-scroll response. When `previous_day` matches the first
+/// group the fragment continues that day (tiles only, no repeated header);
+/// later days are appended out of band.
 [[nodiscard]] std::string timeline_fragment(const std::vector<Asset>& assets, std::string_view next_cursor,
-                                            bool has_more);
+                                            bool has_more, AssetView view = AssetView::Active,
+                                            std::optional<std::int64_t> previous_day = std::nullopt,
+                                            std::uint64_t last_day_total = 0);
+
+/// URL slug for a timeline view (used by the infinite-scroll sentinel).
+[[nodiscard]] std::string_view asset_view_slug(AssetView view);
+/// Inverse of `asset_view_slug`; unknown slugs fall back to the active timeline.
+[[nodiscard]] AssetView asset_view_from_slug(std::string_view slug);
 
 /// One album card.
 [[nodiscard]] std::string album_card(const Album& album, const std::optional<Asset>& cover, std::uint64_t count);

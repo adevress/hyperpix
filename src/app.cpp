@@ -135,26 +135,54 @@ std::string page_head(std::string_view title, std::string_view subtitle, std::st
       html_escape(title), html_escape(subtitle), actions);
 }
 
-std::string timeline_page(Database& db, const User& user, AssetView view, std::string_view cursor) {
-  auto assets = db.assets(user.id, view, cursor, k_page_size + 1);
-  bool more = assets.size() > k_page_size;
-  if (more) {
-    assets.resize(k_page_size);
+/// One timeline page plus the context the renderer needs: the cursor for the
+/// next page, whether the last day was cut short by the page limit, and which
+/// day the previous page ended on (to continue it without repeating a header).
+struct TimelineSlice {
+  std::vector<Asset> assets;
+  std::string next;
+  bool more = false;
+  std::uint64_t last_day_total = 0;
+  std::optional<std::int64_t> previous_day;
+};
+
+TimelineSlice load_timeline_slice(Database& db, const User& user, AssetView view, std::string_view cursor) {
+  TimelineSlice slice;
+  auto fetched = db.assets(user.id, view, cursor, k_page_size + 1);
+  slice.more = fetched.size() > k_page_size;
+  std::optional<std::int64_t> next_day;
+  if (slice.more) {
+    next_day = day_number(fetched.back().taken_at); // first item of the next page
+    fetched.resize(k_page_size);
   }
-  const std::string next = assets.empty() ? std::string{} : assets.back().id;
-  return timeline(assets, next, more);
+  slice.assets = std::move(fetched);
+  if (!slice.assets.empty()) {
+    slice.next = slice.assets.back().id;
+  }
+  if (!cursor.empty()) {
+    if (const auto previous = db.asset(cursor); previous.has_value()) {
+      slice.previous_day = day_number(previous->taken_at);
+    }
+  }
+  // The last group runs past the page limit when the next page opens on the
+  // same day; ask for the day's full count so its header is accurate now.
+  if (slice.more && !slice.assets.empty() && next_day.has_value() &&
+      day_number(slice.assets.back().taken_at) == *next_day) {
+    slice.last_day_total = db.day_asset_count(user.id, view, slice.assets.back().taken_at);
+  }
+  return slice;
+}
+
+std::string timeline_page(Database& db, const User& user, AssetView view, std::string_view cursor) {
+  const auto slice = load_timeline_slice(db, user, view, cursor);
+  return timeline(slice.assets, slice.next, slice.more, view, slice.last_day_total);
 }
 
 /// The HTMX infinite-scroll response: new groups + the replacement sentinel,
 /// without the outer <div id="timeline"> wrapper.
 std::string timeline_fragment_page(Database& db, const User& user, AssetView view, std::string_view cursor) {
-  auto assets = db.assets(user.id, view, cursor, k_page_size + 1);
-  bool more = assets.size() > k_page_size;
-  if (more) {
-    assets.resize(k_page_size);
-  }
-  const std::string next = assets.empty() ? std::string{} : assets.back().id;
-  return timeline_fragment(assets, next, more);
+  const auto slice = load_timeline_slice(db, user, view, cursor);
+  return timeline_fragment(slice.assets, slice.next, slice.more, view, slice.previous_day, slice.last_day_total);
 }
 
 std::string shell_for(App& app, Database& db, const User& user, std::string active, std::string title, std::string body,
@@ -1091,7 +1119,10 @@ HttpResponse App::route(const HttpRequest& request) {
     return HttpResponse::html(200, shell_for(*this, db_, user, path == "/recent" ? "recent" : "photos", "Photos", body, request));
   }
   if (method == "GET" && path == "/photos/timeline") {
-    return HttpResponse::html(200, timeline_fragment_page(db_, user, AssetView::Active, request.param("cursor")));
+    // The sentinel carries the view so favorites/archive/trash paginate their
+    // own items instead of falling back to the active timeline.
+    return HttpResponse::html(
+        200, timeline_fragment_page(db_, user, asset_view_from_slug(request.param("view")), request.param("cursor")));
   }
   if (method == "GET" && starts_with(path, "/photos/") && path.size() > 8) {
     const std::string id = path.substr(8);
@@ -1128,13 +1159,9 @@ HttpResponse App::route(const HttpRequest& request) {
   // ---- favorites / archive / trash --------------------------------------
   const auto simple_view = [&](AssetView view, std::string_view active, std::string_view title, std::string subtitle,
                                std::string actions) -> HttpResponse {
-    auto assets = db_.assets(user.id, view, request.param("cursor"), k_page_size + 1);
-    bool more = assets.size() > k_page_size;
-    if (more) {
-      assets.resize(k_page_size);
-    }
+    const auto slice = load_timeline_slice(db_, user, view, request.param("cursor"));
     std::string body = page_head(title, subtitle, std::move(actions));
-    body += timeline(assets, assets.empty() ? std::string{} : assets.back().id, more);
+    body += timeline(slice.assets, slice.next, slice.more, view, slice.last_day_total);
     return HttpResponse::html(200, shell_for(*this, db_, user, std::string{active}, std::string{title}, std::move(body), request));
   };
   if (method == "GET" && path == "/favorites") {

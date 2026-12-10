@@ -161,10 +161,100 @@ TEST_CASE("ui: htmx drives navigation, infinite scroll and modals") {
   asset.taken_at = hyperpix::now_ms();
   assets.push_back(asset);
   const std::string fragment = hyperpix::timeline_fragment(assets, "cursor-1", true);
-  CHECK(fragment.find("hx-get=\"/photos/timeline?cursor=cursor-1\"") != std::string::npos);
-  CHECK(fragment.find("hx-trigger=\"revealed\"") != std::string::npos);
+  CHECK(fragment.find("hx-get=\"/photos/timeline?view=active&cursor=cursor-1\"") != std::string::npos);
   CHECK(fragment.find("hx-swap=\"outerHTML\"") != std::string::npos);
   CHECK(fragment.find("id=\"timeline\"") == std::string::npos); // no wrapper in the fragment
+}
+
+TEST_CASE("ui: the infinite-scroll sentinel lives inside the grid") {
+  // The timeline scrolls inside <main id="content">, which clips the page and
+  // never scrolls the window. HTMX's `revealed` trigger only polls on window
+  // scroll, so it fired once and then stalled after the first batch. The
+  // sentinel uses an IntersectionObserver rooted at #content, and it is the
+  // last child of the grid so one `outerHTML` swap both appends the next tiles
+  // into that grid and advances the sentinel -- no client script needed.
+  std::vector<Asset> assets;
+  Asset asset;
+  asset.id = "asset-1";
+  asset.owner_id = "u";
+  asset.taken_at = hyperpix::now_ms();
+  assets.push_back(asset);
+
+  const std::string fragment = hyperpix::timeline_fragment(assets, "cursor-1", true);
+  CHECK(fragment.find("hx-trigger=\"intersect once root:#content\"") != std::string::npos);
+  CHECK(fragment.find("revealed") == std::string::npos);
+
+  const auto grid = fragment.find("<div class=\"asset-grid\">");
+  const auto sentinel = fragment.find("class=\"timeline-sentinel\"");
+  const auto grid_end = fragment.find("</div></section>");
+  REQUIRE(grid != std::string::npos);
+  REQUIRE(sentinel != std::string::npos);
+  REQUIRE(grid_end != std::string::npos);
+  CHECK(grid < sentinel);
+  CHECK(sentinel < grid_end);
+}
+
+TEST_CASE("ui: a page that continues the previous day omits the repeated header") {
+  constexpr std::int64_t k_day_ms = 86'400'000;
+  const std::int64_t first_day = 1'700'000'000'000;
+  Asset a;
+  a.id = "a";
+  a.owner_id = "u";
+  a.taken_at = first_day;
+  Asset b;
+  b.id = "b";
+  b.owner_id = "u";
+  b.taken_at = first_day + k_day_ms;
+
+  // Same day as the previous page: tiles only, no repeated date header.
+  const std::string continued =
+      hyperpix::timeline_fragment({a}, "c", true, hyperpix::AssetView::Active, hyperpix::day_number(a.taken_at));
+  CHECK(continued.find("<div class=\"timeline-date\">") == std::string::npos);
+  CHECK(continued.find("data-asset-id=\"a\"") != std::string::npos);
+  CHECK(continued.find("hx-swap-oob") == std::string::npos);
+
+  // A new day opens its own section out of band, appended to #timeline, so the
+  // in-band tiles stay in the current grid.
+  const std::string fresh =
+      hyperpix::timeline_fragment({b}, "c", true, hyperpix::AssetView::Active, hyperpix::day_number(a.taken_at));
+  CHECK(fresh.find("hx-swap-oob=\"beforeend:#timeline\"") != std::string::npos);
+  CHECK(fresh.find("<div class=\"timeline-date\">") != std::string::npos);
+
+  // A page that finishes one day and opens the next: the first day continues in
+  // band and the second is appended out of band.
+  const std::string mixed = hyperpix::timeline_fragment({a, b}, "c", true, hyperpix::AssetView::Active,
+                                                        hyperpix::day_number(a.taken_at));
+  CHECK(mixed.find("data-asset-id=\"a\"") != std::string::npos);
+  CHECK(mixed.find("hx-swap-oob=\"beforeend:#timeline\"") != std::string::npos);
+  CHECK(mixed.find("data-asset-id=\"b\"") != std::string::npos);
+
+  // A day cut short by the page limit shows the day's true count up front.
+  const std::string partial = hyperpix::timeline({a}, "", false, hyperpix::AssetView::Active, 150);
+  CHECK(partial.find("<span data-count=\"150\">150</span>") != std::string::npos);
+}
+
+TEST_CASE("ui: the sentinel is view-aware and the timeline needs no scroll script") {
+  Asset asset;
+  asset.id = "asset-1";
+  asset.owner_id = "u";
+  asset.taken_at = hyperpix::now_ms();
+
+  const std::string favorites = hyperpix::timeline_fragment({asset}, "c", true, hyperpix::AssetView::Favorites);
+  CHECK(favorites.find("hx-get=\"/photos/timeline?view=favorites&cursor=c\"") != std::string::npos);
+
+  CHECK(hyperpix::asset_view_slug(hyperpix::AssetView::Favorites) == "favorites");
+  CHECK(hyperpix::asset_view_slug(hyperpix::AssetView::Archived) == "archive");
+  CHECK(hyperpix::asset_view_slug(hyperpix::AssetView::Trashed) == "trash");
+  CHECK(hyperpix::asset_view_slug(hyperpix::AssetView::Active) == "active");
+  CHECK(hyperpix::asset_view_from_slug("favorites") == hyperpix::AssetView::Favorites);
+  CHECK(hyperpix::asset_view_from_slug("archive") == hyperpix::AssetView::Archived);
+  CHECK(hyperpix::asset_view_from_slug("trash") == hyperpix::AssetView::Trashed);
+  CHECK(hyperpix::asset_view_from_slug("bogus") == hyperpix::AssetView::Active);
+
+  // The whole infinite scroll is HTMX + server side: no client merge script.
+  const std::string js = std::string{hyperpix::app_js()};
+  CHECK(js.find("mergeTimelineGroups") == std::string::npos);
+  CHECK(js.find("IntersectionObserver") == std::string::npos);
 }
 
 TEST_CASE("ui: trashed assets show a restore icon and a permanent delete action") {

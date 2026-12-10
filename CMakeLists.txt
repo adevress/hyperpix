@@ -324,6 +324,12 @@ if(BUILD_TESTING)
              COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/test_mobile_gui.py $<TARGET_FILE:hyperpix>)
     set_tests_properties(hyperpix_mobile_gui_tests PROPERTIES LABELS "hyperpix;gui;gui-mobile")
 
+    # End-to-end infinite-scroll test: scrolls the inner content pane in a real
+    # browser (skips when firefox/geckodriver are absent).
+    add_test(NAME hyperpix_infinite_scroll_tests
+             COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/test_infinite_scroll.py $<TARGET_FILE:hyperpix>)
+    set_tests_properties(hyperpix_infinite_scroll_tests PROPERTIES LABELS "hyperpix;gui;gui-scroll")
+
     # Validates the metadata extractor against the reference `exiftool` (the
     # test skips itself when exiftool is not installed).
     add_test(NAME hyperpix_metadata_exiftool_tests

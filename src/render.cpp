@@ -335,57 +335,159 @@ std::string shared_asset_grid(const std::vector<Asset>& assets, std::string_view
 
 namespace {
 
-std::string timeline_groups(const std::vector<Asset>& assets) {
-  std::string out;
-  std::string current_label;
-  std::vector<Asset> group;
-  const auto flush = [&]() {
-    if (group.empty()) {
-      return;
+/// One UTC day's slice of a page: [begin, end) into the asset vector.
+struct DayGroup {
+  std::int64_t day = 0;
+  std::size_t begin = 0;
+  std::size_t end = 0;
+};
+
+std::vector<DayGroup> group_by_day(const std::vector<Asset>& assets) {
+  std::vector<DayGroup> groups;
+  for (std::size_t i = 0; i < assets.size();) {
+    const std::int64_t day = day_number(assets[i].taken_at);
+    std::size_t j = i;
+    while (j < assets.size() && day_number(assets[j].taken_at) == day) {
+      j += 1;
     }
-    out += fmt::format(R"(<section class="timeline-group"><div class="timeline-date"><h2>{}</h2><span>{}</span></div>)",
-                       html_escape(current_label), human_count(static_cast<std::uint64_t>(group.size())));
-    out += asset_grid(group);
-    out += "</section>";
-    group.clear();
-  };
-  for (const auto& asset : assets) {
-    const std::string label = day_label(asset.taken_at);
-    if (label != current_label) {
-      flush();
-      current_label = label;
-    }
-    group.push_back(asset);
+    groups.push_back(DayGroup{day, i, j});
+    i = j;
   }
-  flush();
+  return groups;
+}
+
+std::string asset_tiles(const std::vector<Asset>& assets, std::size_t begin, std::size_t end) {
+  std::string out;
+  for (std::size_t i = begin; i < end; i += 1) {
+    out += asset_tile(assets[i]);
+  }
   return out;
 }
 
-std::string timeline_tail(const std::vector<Asset>& assets, std::string_view next_cursor, bool has_more) {
-  if (has_more) {
-    // HTMX fetches the next page when the sentinel scrolls into view and
-    // replaces itself with the returned fragment.
-    return fmt::format(
-        R"(<div class="timeline-sentinel" hx-get="/photos/timeline?cursor={}" hx-trigger="revealed" hx-swap="outerHTML"><span class="spinner"></span></div>)",
-        url_encode(next_cursor));
+/// The count shown on a date header. The last group of a page may be cut short
+/// by the page limit, in which case the caller passes the day's true total so
+/// the header is accurate before the rest is scrolled into view.
+std::uint64_t day_total(const DayGroup& group, bool last, std::uint64_t last_day_total) {
+  const auto shown = static_cast<std::uint64_t>(group.end - group.begin);
+  return last && last_day_total > shown ? last_day_total : shown;
+}
+
+/// The infinite-scroll sentinel. It is the last child of the grid so a single
+/// `outerHTML` swap drops the next tiles straight into that grid *and* advances
+/// the sentinel. `intersect root:#content` because the timeline scrolls in the
+/// inner content pane, not the window (`revealed` only polls window scroll and
+/// would fire once and then stall).
+std::string timeline_sentinel(std::string_view next_cursor, bool has_more, std::string_view view_slug) {
+  if (!has_more) {
+    return {};
   }
-  if (assets.empty()) {
-    return fmt::format(
-        R"(<div class="empty-state">{}<h2>No photos yet</h2><p>Upload your first photo to start your timeline.</p><label class="btn primary" for="upload-input">Upload photos</label></div>)",
-        icon("photos", 48));
+  return fmt::format(
+      R"(<div class="timeline-sentinel" hx-get="/photos/timeline?view={}&cursor={}" hx-trigger="intersect once root:#content" hx-swap="outerHTML"><span class="spinner"></span></div>)",
+      url_encode(view_slug), url_encode(next_cursor));
+}
+
+/// A day section. `oob` marks it for an out-of-band append to #timeline, used
+/// when a page starts a new day: the in-band tiles then land in the current
+/// grid while the new day opens its own section.
+std::string timeline_section(const std::vector<Asset>& assets, const DayGroup& group, std::uint64_t total,
+                             const std::string& sentinel, bool oob) {
+  const std::string label = day_label(assets[group.begin].taken_at);
+  const std::string section = fmt::format(
+      R"(<section class="timeline-group"><div class="timeline-date"><h2>{}</h2><span data-count="{}">{}</span></div><div class="asset-grid">{}{}</div></section>)",
+      html_escape(label), total, human_count(total), asset_tiles(assets, group.begin, group.end), sentinel);
+  if (!oob) {
+    return section;
   }
-  return {};
+  // HTMX's out-of-band `beforeend` appends the OOB element's *children*, so the
+  // section is wrapped: the wrapper is consumed and the section is appended.
+  return fmt::format(R"(<div hx-swap-oob="beforeend:#timeline">{}</div>)", section);
+}
+
+std::string timeline_empty_state() {
+  return fmt::format(
+      R"(<div class="empty-state">{}<h2>No photos yet</h2><p>Upload your first photo to start your timeline.</p><label class="btn primary" for="upload-input">Upload photos</label></div>)",
+      icon("photos", 48));
 }
 
 } // namespace
 
-std::string timeline(const std::vector<Asset>& assets, std::string_view next_cursor, bool has_more) {
-  return fmt::format(R"(<div class="timeline" id="timeline">{}{}</div>)", timeline_groups(assets),
-                     timeline_tail(assets, next_cursor, has_more));
+std::string timeline(const std::vector<Asset>& assets, std::string_view next_cursor, bool has_more, AssetView view,
+                     std::uint64_t last_day_total) {
+  if (assets.empty()) {
+    return fmt::format(R"(<div class="timeline" id="timeline">{}</div>)", timeline_empty_state());
+  }
+  const auto groups = group_by_day(assets);
+  const std::string sentinel = timeline_sentinel(next_cursor, has_more, asset_view_slug(view));
+  std::string out = R"(<div class="timeline" id="timeline">)";
+  for (std::size_t g = 0; g < groups.size(); g += 1) {
+    const bool last = g + 1 == groups.size();
+    out += timeline_section(assets, groups[g], day_total(groups[g], last, last_day_total), last ? sentinel : "", false);
+  }
+  out += "</div>";
+  return out;
 }
 
-std::string timeline_fragment(const std::vector<Asset>& assets, std::string_view next_cursor, bool has_more) {
-  return timeline_groups(assets) + timeline_tail(assets, next_cursor, has_more);
+std::string timeline_fragment(const std::vector<Asset>& assets, std::string_view next_cursor, bool has_more,
+                              AssetView view, std::optional<std::int64_t> previous_day, std::uint64_t last_day_total) {
+  const auto groups = group_by_day(assets);
+  if (groups.empty()) {
+    return {}; // exhausted: the empty in-band swap removes the sentinel
+  }
+  const std::string sentinel = timeline_sentinel(next_cursor, has_more, asset_view_slug(view));
+  if (!previous_day.has_value()) {
+    // A standalone fragment (no cursor): render the sections in band.
+    std::string out;
+    for (std::size_t g = 0; g < groups.size(); g += 1) {
+      const bool last = g + 1 == groups.size();
+      out += timeline_section(assets, groups[g], day_total(groups[g], last, last_day_total), last ? sentinel : "", false);
+    }
+    return out;
+  }
+  const bool continuation = groups.front().day == *previous_day;
+  std::string out;
+  std::size_t first_oob = 0;
+  if (continuation) {
+    // Same day as the previous page: drop the tiles into the grid the sentinel
+    // lives in, without repeating the date header.
+    out += asset_tiles(assets, groups.front().begin, groups.front().end);
+    first_oob = 1;
+    if (groups.size() == 1) {
+      out += sentinel;
+    }
+  }
+  // Every further day opens its own section, appended to #timeline out of band.
+  for (std::size_t g = first_oob; g < groups.size(); g += 1) {
+    const bool last = g + 1 == groups.size();
+    out += timeline_section(assets, groups[g], day_total(groups[g], last, last_day_total), last ? sentinel : "", true);
+  }
+  return out;
+}
+
+std::string_view asset_view_slug(AssetView view) {
+  switch (view) {
+  case AssetView::Favorites:
+    return "favorites";
+  case AssetView::Archived:
+    return "archive";
+  case AssetView::Trashed:
+    return "trash";
+  case AssetView::Active:
+  default:
+    return "active";
+  }
+}
+
+AssetView asset_view_from_slug(std::string_view slug) {
+  if (slug == "favorites") {
+    return AssetView::Favorites;
+  }
+  if (slug == "archive") {
+    return AssetView::Archived;
+  }
+  if (slug == "trash") {
+    return AssetView::Trashed;
+  }
+  return AssetView::Active;
 }
 
 std::string album_card(const Album& album, const std::optional<Asset>& cover, std::uint64_t count) {

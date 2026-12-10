@@ -5,6 +5,8 @@ base/
 static/
 *.o
 *.a
+*.pyc
+__pycache__/
 compile_commands.json
 .cache/
 instructions/*

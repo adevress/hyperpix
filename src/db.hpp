@@ -61,6 +61,9 @@ public:
   [[nodiscard]] std::optional<Asset> asset(std::string_view id);
   [[nodiscard]] std::vector<Asset> assets(std::string_view owner_id, AssetView view, std::string_view cursor,
                                           std::uint64_t limit);
+  /// Number of assets of a view that share `taken_at`'s UTC day. Counts index
+  /// keys only (no value reads), so it is cheap even for a very large day.
+  [[nodiscard]] std::uint64_t day_asset_count(std::string_view owner_id, AssetView view, std::int64_t taken_at);
   [[nodiscard]] std::vector<Asset> all_assets(std::string_view owner_id);
   [[nodiscard]] std::vector<Asset> album_assets(std::string_view album_id);
   VoidResult update_asset(const Asset& asset);

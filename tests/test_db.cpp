@@ -110,6 +110,28 @@ TEST_CASE("db: timeline ordering and cursor pagination") {
   CHECK(pages == 5); // 7 * 4 + 2
 }
 
+TEST_CASE("db: day_asset_count counts a single UTC day within a view") {
+  hyperpix::test::TempDir dir;
+  const auto config = hyperpix::test::config_for(dir);
+  auto db = hyperpix::test::open_db(config);
+  const auto user = hyperpix::test::make_user(*db, "days@example.com");
+  constexpr std::int64_t k_day_ms = 86'400'000;
+  constexpr std::int64_t base = 1'700'000'000'000; // 2023-11-14 22:13:20 UTC
+  for (std::int32_t i = 0; i < 3; i += 1) {
+    hyperpix::test::make_asset(config, *db, user.id, "a" + std::to_string(i) + ".jpg", base - i * 1000);
+  }
+  auto favorite = hyperpix::test::make_asset(config, *db, user.id, "b0.jpg", base - k_day_ms);
+  favorite.flags |= static_cast<std::uint8_t>(1U << hyperpix::k_asset_favorite);
+  REQUIRE(db->update_asset(favorite).has_value());
+  hyperpix::test::make_asset(config, *db, user.id, "b1.jpg", base - k_day_ms - 1000);
+
+  CHECK(db->day_asset_count(user.id, hyperpix::AssetView::Active, base) == 3);
+  CHECK(db->day_asset_count(user.id, hyperpix::AssetView::Active, base - k_day_ms) == 2);
+  // Favorites are a separate view: only the favorite is counted.
+  CHECK(db->day_asset_count(user.id, hyperpix::AssetView::Favorites, base) == 0);
+  CHECK(db->day_asset_count(user.id, hyperpix::AssetView::Favorites, base - k_day_ms) == 1);
+}
+
 TEST_CASE("db: counters never underflow when trashing then deleting") {
   hyperpix::test::TempDir dir;
   const auto config = hyperpix::test::config_for(dir);
